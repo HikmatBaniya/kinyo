@@ -1,9 +1,10 @@
 import enum
 import uuid
+from decimal import Decimal
 
-from sqlalchemy import Boolean, Enum, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, Enum, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdMixin, TenantOwned, TimestampMixin
 
@@ -40,8 +41,11 @@ class Tenant(IdMixin, TimestampMixin, Base):
     )
     currency: Mapped[str] = mapped_column(String(3), default="NPR", server_default="NPR")
     theme: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    logo_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    shipping_fee: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    free_shipping_over: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    order_seq: Mapped[int] = mapped_column(Integer, default=1000, server_default="1000")
 
-    domains: Mapped[list["Domain"]] = relationship(back_populates="tenant")
 
 
 class Membership(IdMixin, TimestampMixin, TenantOwned, Base):
@@ -52,13 +56,3 @@ class Membership(IdMixin, TimestampMixin, TenantOwned, Base):
         UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="CASCADE"), index=True
     )
     role: Mapped[Role] = mapped_column(Enum(Role, name="kinyo_role"))
-
-
-class Domain(IdMixin, TimestampMixin, TenantOwned, Base):
-    __tablename__ = "kinyo_domains"
-
-    host: Mapped[str] = mapped_column(String(253), unique=True, index=True)
-    verification_token: Mapped[str] = mapped_column(String(64))
-    verified: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-
-    tenant: Mapped[Tenant] = relationship(back_populates="domains", viewonly=True)

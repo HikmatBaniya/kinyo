@@ -1,8 +1,14 @@
+import mimetypes
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
-from app.api.v1 import auth, catalog, storefront, stores
+from app.api.v1 import auth, catalog, orders, storefront, stores
 from app.core.config import get_settings
+from app.services.media import media_root
+
+mimetypes.add_type("image/webp", ".webp")  # Windows registry may lack it
 
 app = FastAPI(title="Kinyo API", version="0.1.0")
 app.add_middleware(
@@ -13,8 +19,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth.router, stores.router, stores.admin, catalog.router, storefront.router):
+for r in (auth.router, stores.router, stores.admin, catalog.router, orders.router, storefront.router):
     app.include_router(r, prefix="/v1")
+
+
+app.mount("/media", StaticFiles(directory=media_root()), name="media")
 
 
 @app.get("/health")

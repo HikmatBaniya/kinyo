@@ -15,3 +15,6 @@ myvenv/
 !.env.example
 
 .DS_Store
+
+# Uploaded images
+uploads/

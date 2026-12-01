@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from slugify import slugify
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -13,9 +13,15 @@ from app.schemas import (
     CollectionIn, CollectionOut, ProductCreate, ProductOut, ProductUpdate, StockUpdate, VariantIn, VariantOut,
 )
 from app.services import catalog as svc
+from app.services import media
 
 router = APIRouter(prefix="/store", tags=["catalogue"])
 MANAGE = require_roles(Role.owner, Role.manager)
+
+
+@router.post("/uploads", status_code=201)
+async def upload_image(file: UploadFile = File(...), ctx: StoreContext = Depends(MANAGE)):
+    return {"url": await media.save_image(ctx.tenant.id, file)}
 
 
 async def _product(db: AsyncSession, pid: UUID) -> Product:
@@ -34,13 +40,15 @@ async def list_products(
     stmt = select(Product).order_by(Product.created_at.desc()).limit(limit).offset(offset)
     if status:
         stmt = stmt.where(Product.status == status)
-    if q:
-        stmt = stmt.where(Product.title.ilike(f"%{q}%"))
+    clause = svc.search_clause(q)
+    if clause is not None:
+        stmt = stmt.where(clause)
     return [ProductOut.from_product(p) for p in (await db.execute(stmt)).scalars().all()]
 
 
 @router.post("/products", response_model=ProductOut, status_code=201)
 async def create_product(body: ProductCreate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
+    media.check_own_media(ctx.tenant.id, body.images)
     return ProductOut.from_product(await svc.create_product(db, body))
 
 
@@ -55,6 +63,8 @@ async def update_product(
 ):
     p = await _product(db, pid)
     data = body.model_dump(exclude_unset=True)
+    if data.get("images") is not None:
+        media.check_own_media(ctx.tenant.id, data["images"])
     if (ids := data.pop("collection_ids", None)) is not None:
         p.collections = await svc.load_collections(db, ids)
     for k, v in data.items():
@@ -89,6 +99,8 @@ async def set_stock(
     v = await db.get(ProductVariant, vid)
     if not v or not v.inventory:
         raise HTTPException(404, "Variant not found")
+    if body.on_hand < v.inventory.reserved:
+        raise HTTPException(422, f"{v.inventory.reserved} units are reserved by open orders, so stock cannot go below that")
     v.inventory.on_hand = body.on_hand
     if body.track_inventory is not None:
         v.inventory.track_inventory = body.track_inventory

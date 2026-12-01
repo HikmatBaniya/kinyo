@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from slugify import slugify
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,3 +48,23 @@ async def create_product(db: AsyncSession, body: ProductCreate) -> Product:
     except IntegrityError as e:
         raise HTTPException(409, "Slug or SKU already exists in this store") from e
     return p
+
+
+BS = chr(92)  # backslash, the LIKE escape character
+
+
+def search_clause(q: str | None):
+    """Every word must match the title, description or a variant SKU. Case-insensitive; % and _ are literal."""
+    terms = [t for t in (q or "").split() if t][:6]
+    if not terms:
+        return None
+    parts = []
+    for t in terms:
+        esc = t.replace(BS, BS * 2).replace("%", BS + "%").replace("_", BS + "_")
+        like = f"%{esc}%"
+        parts.append(or_(
+            Product.title.ilike(like, escape=BS),
+            Product.description.ilike(like, escape=BS),
+            Product.variants.any(ProductVariant.sku.ilike(like, escape=BS)),
+        ))
+    return and_(*parts)

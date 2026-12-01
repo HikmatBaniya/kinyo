@@ -8,10 +8,11 @@ from app.api.deps import StoreContext, current_user, platform_admin, require_rol
 from app.core.database import get_db
 from app.core.security import hash_password
 from app.core.tenancy import bypass_rls
-from app.models import Domain, Membership, Role, StoreStatus, Tenant, User
+from app.models import Membership, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    DomainCreate, DomainOut, MemberInvite, MemberOut, MyStoreOut, StoreCreate, StoreOut, ThemeUpdate,
+    MemberInvite, MemberOut, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
+from app.services import media
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
@@ -37,39 +38,19 @@ async def my_stores(user: User = Depends(current_user), db: AsyncSession = Depen
     return [MyStoreOut(**StoreOut.model_validate(t).model_dump(), role=r) for t, r in rows]
 
 
-@router.patch("/store/theme", response_model=StoreOut)
-async def update_theme(body: ThemeUpdate, ctx: StoreContext = Depends(OWNER)):
-    ctx.tenant.theme = body.theme
+@router.get("/store", response_model=StoreOut)
+async def get_store(ctx: StoreContext = Depends(store_context)):
     return ctx.tenant
 
 
-# domains
-@router.get("/store/domains", response_model=list[DomainOut])
-async def list_domains(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
-    return (await db.execute(select(Domain).order_by(Domain.created_at))).scalars().all()
-
-
-@router.post("/store/domains", response_model=DomainOut, status_code=201)
-async def add_domain(body: DomainCreate, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
-    return await svc.add_domain(db, ctx.tenant.id, body.host)
-
-
-@router.post("/store/domains/{domain_id}/verify", response_model=DomainOut)
-async def verify_domain(domain_id: UUID, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
-    d = await db.get(Domain, domain_id)
-    if not d:
-        raise HTTPException(404, "Domain not found")
-    if not await svc.verify_domain(db, d):
-        raise HTTPException(422, f"TXT record _kinyo-verify.{d.host} = {d.verification_token} not found")
-    return d
-
-
-@router.delete("/store/domains/{domain_id}", status_code=204)
-async def delete_domain(domain_id: UUID, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
-    d = await db.get(Domain, domain_id)
-    if not d:
-        raise HTTPException(404, "Domain not found")
-    await db.delete(d)
+@router.patch("/store/settings", response_model=StoreOut)
+async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER)):
+    data = body.model_dump(exclude_unset=True)
+    if data.get("logo_url"):
+        media.check_own_media(ctx.tenant.id, [data["logo_url"]])
+    for k, v in data.items():
+        setattr(ctx.tenant, k, v)
+    return ctx.tenant
 
 
 # staff

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+import re
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -6,8 +8,10 @@ from app.api.deps import storefront_tenant
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.tenancy import bypass_rls
-from app.models import Collection, Product, ProductStatus, Tenant
-from app.schemas import CollectionOut, ProductOut, PublicStore
+from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
+from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, CollectionOut, OrderOut, ProductOut, PublicStore
+from app.services import catalog as catalog_svc
+from app.services import commerce
 from app.services import tenants as tenant_svc
 
 router = APIRouter(prefix="/public", tags=["storefront"])
@@ -32,8 +36,9 @@ async def products(
     t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db),
 ):
     stmt = select(Product).where(Product.status == ProductStatus.published)
-    if q:
-        stmt = stmt.where(Product.title.ilike(f"%{q}%"))
+    clause = catalog_svc.search_clause(q)
+    if clause is not None:
+        stmt = stmt.where(clause)
     if collection:
         stmt = stmt.where(Product.collections.any(Collection.slug == collection))
     stmt = stmt.order_by(Product.created_at.desc()).limit(limit).offset(offset)
@@ -53,3 +58,51 @@ async def product(slug: str, t: Tenant = Depends(storefront_tenant), db: AsyncSe
 @router.get("/collections", response_model=list[CollectionOut])
 async def collections(t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     return (await db.execute(select(Collection).order_by(Collection.title))).scalars().all()
+
+
+# ---- cart & checkout (guest carts are identified by an unguessable token) ----
+async def _cart(db, token):
+    cart = await commerce.get_cart(db, token)
+    if not cart:
+        raise HTTPException(404, "Cart not found")
+    return cart
+
+
+@router.post("/cart", response_model=CartOut, status_code=201)
+async def new_cart(t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    return await commerce.view(db, t, await commerce.create_cart(db, t.id))
+
+
+@router.get("/cart", response_model=CartOut)
+async def get_cart(x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    return await commerce.view(db, t, await _cart(db, x_cart_token))
+
+
+@router.put("/cart/items", response_model=CartOut)
+async def put_item(body: CartItemIn, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    cart = await _cart(db, x_cart_token)
+    await commerce.set_quantity(db, cart, body.variant_id, body.quantity)
+    await db.flush()
+    return await commerce.view(db, t, cart)
+
+
+@router.post("/checkout", status_code=201)
+async def checkout(body: CheckoutIn, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    cart = await _cart(db, x_cart_token)
+    order = await commerce.place_order(db, t, cart, body)
+    return {"number": order.number, "total": order.total}
+
+
+@router.get("/orders/{number}", response_model=OrderOut)
+async def track_order(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    """Customers look up an order with its number and the phone used at checkout."""
+    order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
+    if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
+        raise HTTPException(404, "No order matches that number and phone")
+    return order
+
+
+@router.post("/track", status_code=204)
+async def track(body: TrackIn, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    """Counts a storefront page view. Stores only a random browser id and the path."""
+    db.add(PageView(tenant_id=t.id, visitor_id=body.visitor, path=body.path))

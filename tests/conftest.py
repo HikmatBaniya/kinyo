@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.core.database import SessionLocal, engine
+from app.core.config import get_settings
 from app.main import app
 
 DOMAIN = "@kinyo-test.dev"
@@ -13,6 +14,7 @@ DOMAIN = "@kinyo-test.dev"
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def cleanup():
+    get_settings().auto_approve_stores = False  # most tests exercise the approval flow
     yield
     async with SessionLocal() as db:
         await db.execute(text("select set_config('app.bypass_rls','on',true)"))

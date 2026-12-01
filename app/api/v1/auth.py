@@ -33,3 +33,4 @@ async def login(body: LoginIn, db: AsyncSession = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 async def me(user: User = Depends(current_user)):
     return user
+

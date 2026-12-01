@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.models import ProductStatus, Role, StoreStatus
+from app.models import OrderStatus, PaymentStatus, ProductStatus, Role, StoreStatus
 
 
 class ORM(BaseModel):
@@ -43,6 +43,9 @@ class StoreCreate(BaseModel):
     slug: str
 
 
+TEMPLATES = ("market", "boutique", "bazaar")
+
+
 class StoreOut(ORM):
     id: UUID
     name: str
@@ -50,25 +53,34 @@ class StoreOut(ORM):
     status: StoreStatus
     currency: str
     theme: dict
+    logo_url: str | None = None
+    shipping_fee: Decimal = Decimal("0")
+    free_shipping_over: Decimal | None = None
 
 
 class MyStoreOut(StoreOut):
     role: Role
 
 
-class ThemeUpdate(BaseModel):
-    theme: dict
+class Theme(BaseModel):
+    template: str = "market"
+    primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
+    tagline: str = Field("", max_length=120)
+
+    @field_validator("template")
+    @classmethod
+    def _t(cls, v):
+        if v not in TEMPLATES:
+            raise ValueError("Unknown template")
+        return v
 
 
-class DomainCreate(BaseModel):
-    host: str
-
-
-class DomainOut(ORM):
-    id: UUID
-    host: str
-    verified: bool
-    verification_token: str
+class StoreSettings(BaseModel):
+    name: str | None = Field(None, min_length=2, max_length=120)
+    logo_url: str | None = None
+    shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    theme: Theme | None = None
 
 
 class PublicStore(ORM):
@@ -77,6 +89,9 @@ class PublicStore(ORM):
     slug: str
     currency: str
     theme: dict
+    logo_url: str | None = None
+    shipping_fee: Decimal = Decimal("0")
+    free_shipping_over: Decimal | None = None
 
 
 class MemberInvite(BaseModel):
@@ -180,3 +195,86 @@ class CollectionOut(ORM):
     id: UUID
     title: str
     slug: str
+
+
+# cart & orders
+class CartItemIn(BaseModel):
+    variant_id: UUID
+    quantity: int = Field(ge=0, le=99)
+
+
+class CartLine(BaseModel):
+    variant_id: UUID
+    product_title: str
+    product_slug: str
+    variant_title: str
+    image: str | None
+    unit_price: Decimal
+    quantity: int
+    line_total: Decimal
+    available: int | None  # None = not tracked
+    ok: bool
+
+
+class CartOut(BaseModel):
+    token: str
+    lines: list[CartLine]
+    subtotal: Decimal
+    shipping: Decimal
+    total: Decimal
+    free_shipping_over: Decimal | None = None
+    count: int
+
+
+class CheckoutIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    phone: str
+    email: EmailStr | None = None
+    address: str = Field(min_length=3, max_length=300)
+    city: str = Field(min_length=2, max_length=80)
+    notes: str = Field("", max_length=500)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        digits = re.sub(r"[\s\-()]", "", v)
+        if not re.fullmatch(r"\+?\d{7,15}", digits):
+            raise ValueError("Enter a phone number with 7 to 15 digits")
+        return digits
+
+
+class OrderItemOut(ORM):
+    product_title: str
+    variant_title: str
+    sku: str
+    image: str | None
+    unit_price: Decimal
+    quantity: int
+    line_total: Decimal
+
+
+class OrderOut(ORM):
+    id: UUID
+    number: int
+    status: OrderStatus
+    payment_status: PaymentStatus
+    customer_name: str
+    phone: str
+    email: str | None
+    address: str
+    city: str
+    notes: str
+    subtotal: Decimal
+    shipping: Decimal
+    total: Decimal
+    created_at: datetime
+    items: list[OrderItemOut]
+
+
+class StatusIn(BaseModel):
+    status: OrderStatus
+
+
+class TrackIn(BaseModel):
+    visitor: str = Field(min_length=8, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
+    path: str = Field(min_length=1, max_length=300, pattern=r"^/[^\s?#]*$")

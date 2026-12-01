@@ -1,5 +1,6 @@
 import uuid
 
+from app.core.config import get_settings
 from tests.conftest import DOMAIN, PRODUCT, activate
 
 
@@ -62,3 +63,88 @@ async def test_staff_roles(client, seller_a, seller_b):
     staff = {"Authorization": seller_b.h["Authorization"], "X-Store-Id": seller_a.store["id"]}
     assert (await client.post("/v1/store/products", json=PRODUCT, headers=staff)).status_code == 403
     assert (await client.get("/v1/store/products", headers=staff)).status_code == 200
+
+
+async def test_auto_approve_publishes_immediately(client):
+    from app.core.config import get_settings
+    from tests.conftest import make_seller
+    get_settings().auto_approve_stores = True
+    try:
+        s = await make_seller(client)
+    finally:
+        get_settings().auto_approve_stores = False
+    assert s.store["status"] == "active"
+    r = await client.get("/v1/public/store", headers={"X-Store-Host": f"{s.store['slug']}.localhost"})
+    assert r.status_code == 200
+
+
+
+def _png(size=(40, 30)):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", size, "red").save(b, "PNG")
+    return b.getvalue()
+
+
+async def test_photo_upload_and_attach(client, seller_a, seller_b, admin_token, monkeypatch):
+    monkeypatch.setattr(get_settings(), "supabase_service_key", "")  # exercise the local-disk backend
+    await activate(client, admin_token, seller_a)
+    r = await client.post("/v1/store/uploads", files={"file": ("a.png", _png(), "image/png")}, headers=seller_a.h)
+    assert r.status_code == 201, r.text
+    url = r.json()["url"]
+    assert url.startswith(f"/media/{seller_a.store['id']}/") and url.endswith(".webp")
+    assert (await client.get(url)).status_code == 200
+    # bad files rejected by content, not by name
+    bad = await client.post("/v1/store/uploads", files={"file": ("a.png", b"not an image", "image/png")}, headers=seller_a.h)
+    assert bad.status_code == 422
+    big = await client.post("/v1/store/uploads", files={"file": ("a.png", b"0" * (6 * 1024 * 1024), "image/png")}, headers=seller_a.h)
+    assert big.status_code == 413
+    # attach to product; storefront returns it
+    r = await client.post("/v1/store/products", json={**PRODUCT, "images": [url]}, headers=seller_a.h)
+    assert r.status_code == 201 and r.json()["images"] == [url]
+    # another store cannot reference this store's file
+    r = await client.post("/v1/store/products", json={**PRODUCT, "images": [url]}, headers=seller_b.h)
+    assert r.status_code == 422
+    # staff cannot upload
+    assert (await client.post("/v1/store/uploads", files={"file": ("a.png", _png(), "image/png")}, headers={"Authorization": seller_b.h["Authorization"], "X-Store-Id": seller_a.store["id"]})).status_code == 403
+
+
+async def test_supabase_media_urls_scoped(seller_a, seller_b, monkeypatch):
+    from app.core.config import get_settings
+    from app.services import media
+    from fastapi import HTTPException
+    import pytest
+    s = get_settings()
+    monkeypatch.setattr(s, "supabase_url", "https://x.supabase.co")
+    base = media._public_base()
+    a, b = uuid.UUID(seller_a.store["id"]), uuid.UUID(seller_b.store["id"])
+    media.check_own_media(a, [f"{base}{a}/f.webp"])
+    with pytest.raises(HTTPException):
+        media.check_own_media(a, [f"{base}{b}/f.webp"])
+
+
+async def test_product_search(client, seller_a, seller_b, admin_token):
+    await activate(client, admin_token, seller_a)
+    mk = lambda title, sku, desc="", status="published": client.post("/v1/store/products", json={"title": title, "description": desc, "status": status, "variants": [{"sku": sku, "price": "100"}]}, headers=seller_a.h)  # noqa: E731
+    await mk("Blue Cotton Kurta", "KUR-1", "Soft handloom fabric")
+    await mk("Red Dhaka Topi", "TOP-9")
+    await mk("100% Wool Shawl", "SH_1")
+    await mk("Secret Draft Kurta", "DR-1", status="draft")
+    host = {"X-Store-Host": f"{seller_a.store['slug']}.localhost"}
+    find = lambda q: client.get("/v1/public/products", params={"q": q}, headers=host)  # noqa: E731
+    titles = lambda r: sorted(p["title"] for p in r.json())  # noqa: E731
+    assert titles(await find("kurta")) == ["Blue Cotton Kurta"]          # case-insensitive, drafts hidden
+    assert titles(await find("KURTA blue")) == ["Blue Cotton Kurta"]      # every word must match, any order
+    assert titles(await find("handloom")) == ["Blue Cotton Kurta"]        # description
+    assert titles(await find("top-9")) == ["Red Dhaka Topi"]              # SKU
+    assert titles(await find("100%")) == ["100% Wool Shawl"]              # % is literal
+    assert titles(await find("%")) == ["100% Wool Shawl"]
+    assert titles(await find("_")) == ["100% Wool Shawl"]                 # matches the literal _ in SKU SH_1
+    assert titles(await find("Ku_ta")) == []                               # _ is not a one-character wildcard
+    assert len((await find("")).json()) == 3                               # empty query lists all
+    assert (await find("zzz")).json() == []
+    # dashboard search includes drafts, and never leaks other stores
+    r = await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_a.h)
+    assert sorted(p["title"] for p in r.json()) == ["Blue Cotton Kurta", "Secret Draft Kurta"]
+    assert (await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_b.h)).json() == []
