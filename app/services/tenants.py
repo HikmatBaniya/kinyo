@@ -41,6 +41,14 @@ async def resolve_host(db: AsyncSession, raw_host: str) -> Resolution:
     return Resolution("storefront", tenant)
 
 
+async def resolve_slug(db: AsyncSession, slug: str) -> Resolution:
+    """Path mode: /s/<slug>. Same rules as host resolution: unknown or inactive stores are not served."""
+    tenant = (await db.execute(select(Tenant).where(Tenant.slug == slug.strip().lower()))).scalar_one_or_none()
+    if tenant is None or tenant.status != StoreStatus.active:
+        return Resolution("not_found")
+    return Resolution("storefront", tenant)
+
+
 async def create_store(db: AsyncSession, owner_id: UUID, name: str, slug: str) -> Tenant:
     slug = slug.lower()
     if not SLUG_RE.match(slug) or slug in RESERVED:

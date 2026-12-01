@@ -135,3 +135,24 @@ async def test_tracking_and_analytics(client, seller_a, seller_b, admin_token):
     oid = (await client.get("/v1/store/orders", headers=seller_a.h)).json()[0]["id"]
     await client.post(f"/v1/store/orders/{oid}/status", json={"status": "cancelled"}, headers=seller_a.h)
     assert (await client.get("/v1/store/analytics?days=30", headers=seller_a.h)).json()["sales"] == 0
+
+
+async def test_path_mode_resolves_by_slug(client, seller_a, seller_b, admin_token, monkeypatch):
+    from app.core.config import get_settings
+    await activate(client, admin_token, seller_a)
+    await client.post("/v1/store/products", json=PRODUCT, headers=seller_a.h)
+    slug = seller_a.store["slug"]
+    # subdomain mode ignores the slug header: no host given means nothing resolves
+    assert (await client.get("/v1/public/store", headers={"X-Store-Slug": slug, "X-Store-Host": "nope.localhost"})).status_code == 404
+    monkeypatch.setattr(get_settings(), "routing_mode", "path")
+    r = await client.get("/v1/public/products", headers={"X-Store-Slug": slug})
+    assert r.status_code == 200 and [p["slug"] for p in r.json()] == ["blue-kurta"]
+    assert (await client.get("/v1/public/store", headers={"X-Store-Slug": "no-such-shop"})).status_code == 404
+    # a pending store is not served by slug either
+    assert (await client.get("/v1/public/store", headers={"X-Store-Slug": seller_b.store["slug"]})).status_code == 404
+    # cart and checkout work through the slug and stay inside that store
+    h = {"X-Store-Slug": slug}
+    token = (await client.post("/v1/public/cart", headers=h)).json()["token"]
+    vid = (await client.get("/v1/public/products", headers=h)).json()[0]["variants"][0]["id"]
+    assert (await client.put("/v1/public/cart/items", json={"variant_id": vid, "quantity": 1}, headers={**h, "X-Cart-Token": token})).status_code == 200
+    assert (await client.post("/v1/public/checkout", json=CHECKOUT, headers={**h, "X-Cart-Token": token})).status_code == 201

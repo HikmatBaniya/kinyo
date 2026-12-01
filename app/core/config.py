@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     platform_root_domain: str = "localhost"
     platform_app_host: str = "app.localhost"
     platform_storefront_suffix: str = ".localhost"
+    routing_mode: str = "subdomain"  # "path": stores are addressed by slug (/s/<slug>) on one hostname
     auto_approve_stores: bool = True  # False = new stores wait for a platform admin
     upload_dir: str = "uploads"
     max_upload_mb: int = 5

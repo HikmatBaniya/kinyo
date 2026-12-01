@@ -6,6 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.core.tenancy import bypass_rls, set_tenant
@@ -69,12 +70,17 @@ def require_roles(*roles: Role):
 async def storefront_tenant(
     request: Request,
     x_store_host: str | None = Header(None),
+    x_store_slug: str | None = Header(None),
     db: AsyncSession = Depends(get_db),
 ) -> Tenant:
-    """Public storefront request: Section 3.4.1 tenant resolution."""
-    host = x_store_host or request.headers.get("host", "")
-    async with bypass_rls(db):
-        res = await tenant_service.resolve_host(db, host)
+    """Public storefront request: Section 3.4.1 tenant resolution (by Host, or by slug in path mode)."""
+    if get_settings().routing_mode == "path" and x_store_slug:
+        async with bypass_rls(db):
+            res = await tenant_service.resolve_slug(db, x_store_slug)
+    else:
+        host = x_store_host or request.headers.get("host", "")
+        async with bypass_rls(db):
+            res = await tenant_service.resolve_host(db, host)
     if res.kind != "storefront" or res.tenant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Store not found")
     await set_tenant(db, res.tenant.id)
