@@ -142,6 +142,7 @@ async def test_path_mode_resolves_by_slug(client, seller_a, seller_b, admin_toke
     await activate(client, admin_token, seller_a)
     await client.post("/v1/store/products", json=PRODUCT, headers=seller_a.h)
     slug = seller_a.store["slug"]
+    monkeypatch.setattr(get_settings(), "routing_mode", "subdomain")
     # subdomain mode ignores the slug header: no host given means nothing resolves
     assert (await client.get("/v1/public/store", headers={"X-Store-Slug": slug, "X-Store-Host": "nope.localhost"})).status_code == 404
     monkeypatch.setattr(get_settings(), "routing_mode", "path")
