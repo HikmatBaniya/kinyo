@@ -1,11 +1,17 @@
 from collections.abc import AsyncIterator
 
+import os
+
+from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import get_settings
 from app.core.tenancy import reset_context
 
-engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+# Serverless (Vercel) instances are short-lived and many: no pooling, one connection per request,
+# so a burst of instances cannot exhaust the database's connection limit.
+_pool = {"poolclass": NullPool} if os.environ.get("VERCEL") else {"pool_pre_ping": True}
+engine = create_async_engine(get_settings().database_url, **_pool)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

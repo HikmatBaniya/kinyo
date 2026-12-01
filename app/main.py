@@ -23,7 +23,11 @@ for r in (auth.router, stores.router, stores.admin, catalog.router, orders.route
     app.include_router(r, prefix="/v1")
 
 
-app.mount("/media", StaticFiles(directory=media_root()), name="media")
+# Local-disk uploads; serverless hosts have a read-only disk and use Supabase Storage instead.
+try:
+    app.mount("/media", StaticFiles(directory=media_root()), name="media")
+except OSError:
+    pass
 
 
 @app.get("/health")
