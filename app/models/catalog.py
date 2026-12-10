@@ -26,12 +26,19 @@ class Product(IdMixin, TimestampMixin, TenantOwned, Base):
         Enum(ProductStatus, name="kinyo_product_status"), default=ProductStatus.draft, server_default="draft"
     )
     images: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    short_description: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    brand: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    tags: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    featured: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     variants: Mapped[list["ProductVariant"]] = relationship(
-        back_populates="product", cascade="all, delete-orphan", lazy="selectin"
+        back_populates="product", cascade="all, delete-orphan", lazy="selectin",
+        order_by="(ProductVariant.position, ProductVariant.created_at)",
     )
+    # Read-only: links are written as ProductCollection rows (see services.catalog.set_collections), so the
+    # tenant hook stamps tenant_id. Rows inserted through `secondary` carry no tenant_id and fail RLS.
     collections: Mapped[list["Collection"]] = relationship(
-        secondary="kinyo_product_collections", back_populates="products", lazy="selectin"
+        secondary="kinyo_product_collections", back_populates="products", lazy="selectin", viewonly=True
     )
 
 
@@ -48,6 +55,10 @@ class ProductVariant(IdMixin, TimestampMixin, TenantOwned, Base):
     sku: Mapped[str] = mapped_column(String(64))
     title: Mapped[str] = mapped_column(String(120), default="Default", server_default="Default")
     price: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # Regular price when the variant is on sale (price is then the sale price). Null = not on sale.
+    compare_at_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    cost_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     options: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
     product: Mapped[Product] = relationship(back_populates="variants")
@@ -80,7 +91,7 @@ class Collection(IdMixin, TimestampMixin, TenantOwned, Base):
     title: Mapped[str] = mapped_column(String(120))
     slug: Mapped[str] = mapped_column(String(140))
 
-    products: Mapped[list[Product]] = relationship(secondary="kinyo_product_collections", back_populates="collections")
+    products: Mapped[list[Product]] = relationship(secondary="kinyo_product_collections", back_populates="collections", viewonly=True)
 
 
 class ProductCollection(TenantOwned, Base):

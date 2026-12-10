@@ -1,8 +1,10 @@
+from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from slugify import slugify
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +12,8 @@ from app.api.deps import StoreContext, require_roles, store_context
 from app.core.database import get_db
 from app.models import Collection, InventoryItem, Product, ProductStatus, ProductVariant, Role
 from app.schemas import (
-    CollectionIn, CollectionOut, ProductCreate, ProductOut, ProductUpdate, StockUpdate, VariantIn, VariantOut,
+    BulkAction, CollectionIn, CollectionOut, ProductCreate, ProductOut, ProductPage, ProductUpdate, StockUpdate,
+    VariantIn, VariantOut,
 )
 from app.services import catalog as svc
 from app.services import media
@@ -31,19 +34,66 @@ async def _product(db: AsyncSession, pid: UUID) -> Product:
     return p
 
 
+Availability = Literal["in_stock", "low_stock", "out_of_stock"]
+Sort = Literal["newest", "oldest", "price_asc", "price_desc", "name_asc", "name_desc", "updated"]
+
+
+def _filters(
+    q: str | None = None, status: ProductStatus | None = None, collection: UUID | None = None,
+    availability: Availability | None = None, min_price: Decimal | None = Query(None, ge=0),
+    max_price: Decimal | None = Query(None, ge=0), brand: str | None = None, tag: str | None = None,
+    featured: bool | None = None,
+) -> dict:
+    return dict(q=q, status=status, collection=collection, availability=availability, min_price=min_price,
+                max_price=max_price, brand=brand, tag=tag, featured=featured)
+
+
 @router.get("/products", response_model=list[ProductOut])
 async def list_products(
-    status: ProductStatus | None = None, q: str | None = None,
-    limit: int = Query(50, le=200), offset: int = 0,
+    f: dict = Depends(_filters), sort: Sort = "newest",
+    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
     ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(Product).order_by(Product.created_at.desc()).limit(limit).offset(offset)
-    if status:
-        stmt = stmt.where(Product.status == status)
-    clause = svc.search_clause(q)
-    if clause is not None:
-        stmt = stmt.where(clause)
+    """Plain list, kept for the home page, search and older clients. One entry per product."""
+    stmt = svc.filtered(**f).order_by(*svc.SORTS[sort]()).limit(limit).offset(offset)
     return [ProductOut.from_product(p) for p in (await db.execute(stmt)).scalars().all()]
+
+
+@router.get("/products/page", response_model=ProductPage)
+async def product_page(
+    f: dict = Depends(_filters), sort: Sort = "newest",
+    limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
+    ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db),
+):
+    """The products screen: a page of products plus the total and the numbers for tabs and filter menus.
+    Without a status filter archived products are left out, as in the dashboard's "All" tab."""
+    base = svc.filtered(**f, include_archived=f["status"] is not None)
+    total = (await db.execute(select(func.count()).select_from(base.order_by(None).subquery()))).scalar_one()
+    rows = (await db.execute(base.order_by(*svc.SORTS[sort]()).limit(limit).offset(offset))).scalars().all()
+    counts, brands, tags = await svc.facets(db)
+    return ProductPage(items=[ProductOut.from_product(p) for p in rows], total=total, counts=counts, brands=brands, tags=tags)
+
+
+@router.post("/products/bulk")
+async def bulk_products(body: BulkAction, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
+    products = (await db.execute(select(Product).where(Product.id.in_(body.ids)))).scalars().all()
+    skipped = 0
+    for p in products:
+        if body.action == "delete":
+            if _reserved(p):
+                skipped += 1
+                continue
+            await db.delete(p)
+        elif body.action in ("feature", "unfeature"):
+            p.featured = body.action == "feature"
+        else:
+            p.status = {"publish": ProductStatus.published, "draft": ProductStatus.draft, "archive": ProductStatus.archived}[body.action]
+    await db.flush()
+    return {"updated": len(products) - skipped, "skipped": skipped}
+
+
+def _reserved(p: Product) -> int:
+    return sum(v.inventory.reserved for v in p.variants if v.inventory)
 
 
 @router.post("/products", response_model=ProductOut, status_code=201)
@@ -62,20 +112,26 @@ async def update_product(
     pid: UUID, body: ProductUpdate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)
 ):
     p = await _product(db, pid)
-    data = body.model_dump(exclude_unset=True)
-    if data.get("images") is not None:
-        media.check_own_media(ctx.tenant.id, data["images"])
-    if (ids := data.pop("collection_ids", None)) is not None:
-        p.collections = await svc.load_collections(db, ids)
-    for k, v in data.items():
-        setattr(p, k, v)
-    await db.flush()
+    if body.images is not None:
+        media.check_own_media(ctx.tenant.id, body.images)
+    p = await svc.update_product(db, p, body)
+    await db.refresh(p, ["variants", "updated_at"])
     return ProductOut.from_product(p)
 
 
 @router.delete("/products/{pid}", status_code=204)
-async def archive_product(pid: UUID, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
-    (await _product(db, pid)).status = ProductStatus.archived
+async def archive_product(
+    pid: UUID, permanent: bool = False, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)
+):
+    """Archives by default (hidden everywhere, recoverable). `permanent=true` deletes it; past orders keep
+    their own copy of the title, SKU and price, so order history is unaffected."""
+    p = await _product(db, pid)
+    if not permanent:
+        p.status = ProductStatus.archived
+        return
+    if n := _reserved(p):
+        raise HTTPException(422, f"{n} units of this product are in open orders. Finish or cancel them first, or archive it instead.")
+    await db.delete(p)
 
 
 @router.post("/products/{pid}/variants", response_model=VariantOut, status_code=201)
@@ -83,7 +139,9 @@ async def add_variant(
     pid: UUID, body: VariantIn, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)
 ):
     p = await _product(db, pid)
-    v = svc.build_variant(body)
+    if await svc._sku_taken(db, [body.sku]):
+        raise HTTPException(409, "SKU already exists in this store")
+    v = svc.build_variant(body, len(p.variants))
     p.variants.append(v)
     try:
         await db.flush()
