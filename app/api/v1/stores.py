@@ -24,6 +24,13 @@ async def create_store(body: StoreCreate, user: User = Depends(current_user), db
     return await svc.create_store(db, user.id, body.name, body.slug)
 
 
+@router.get("/stores/slug-available")
+async def slug_available(slug: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Live check for the create-store form; the same rules create_store enforces."""
+    ok, reason, suggestion = await svc.slug_status(db, slug)
+    return {"slug": slug.lower(), "available": ok, "reason": reason, "suggestion": suggestion}
+
+
 @router.get("/stores/mine", response_model=list[MyStoreOut])
 async def my_stores(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     async with bypass_rls(db):

@@ -49,6 +49,23 @@ async def resolve_slug(db: AsyncSession, slug: str) -> Resolution:
     return Resolution("storefront", tenant)
 
 
+async def slug_status(db: AsyncSession, slug: str) -> tuple[bool, str | None, str | None]:
+    """Same rules as create_store. Returns (available, reason, suggestion)."""
+    slug = slug.lower()
+    if not SLUG_RE.match(slug):
+        return False, "Use 3-40 characters: a-z, 0-9 and hyphens, starting and ending with a letter or number", None
+    if slug in RESERVED:
+        return False, "This address is reserved", None
+    taken = lambda s: select(Tenant.id).where(Tenant.slug == s)  # noqa: E731
+    if not (await db.execute(taken(slug))).first():
+        return True, None, None
+    for n in range(2, 50):
+        alt = f"{slug[:36]}-{n}"
+        if SLUG_RE.match(alt) and alt not in RESERVED and not (await db.execute(taken(alt))).first():
+            return False, "This address is already taken", alt
+    return False, "This address is already taken", None
+
+
 async def create_store(db: AsyncSession, owner_id: UUID, name: str, slug: str) -> Tenant:
     slug = slug.lower()
     if not SLUG_RE.match(slug) or slug in RESERVED:
