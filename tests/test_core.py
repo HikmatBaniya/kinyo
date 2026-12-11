@@ -188,3 +188,16 @@ async def test_design_overrides_store_only_changes(client, seller_a):
     for bad in ({"sections": {"card": "fancy"}}, {"tokens": {"radius": 99}}, {"tokens": {"page": "red"}}):
         assert (await client.patch("/v1/store/settings", json={"theme": {**base, "design": bad}}, headers=seller_a.h)).status_code == 422
     assert (await client.patch("/v1/store/settings", json={"theme": {**base, "template": "nope"}}, headers=seller_a.h)).status_code == 422
+
+
+async def test_all_templates_and_new_design_values(client, seller_a):
+    from app.schemas import TEMPLATES
+    base = {"primary": "#14183a", "tagline": ""}
+    assert len(TEMPLATES) == 16
+    for tpl in TEMPLATES:
+        assert (await client.patch("/v1/store/settings", json={"theme": {**base, "template": tpl}}, headers=seller_a.h)).status_code == 200
+    d = {"tokens": {"scheme": "dark", "bodyFont": "mono", "accent": "#22d3ee", "image": "landscape", "button": "pill"},
+         "sections": {"header": "minimal", "intro": "statement", "card": "overlay", "grid": "large", "footer": "brand"}}
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "template": "circuit", "design": d}}, headers=seller_a.h)
+    assert r.status_code == 200 and r.json()["theme"]["design"] == d
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "design": {"tokens": {"bodyFont": "comic"}}}}, headers=seller_a.h)).status_code == 422

@@ -45,7 +45,11 @@ class StoreCreate(BaseModel):
     slug: str
 
 
-TEMPLATES = ("market", "boutique", "bazaar")
+# Keep in step with kinyo-frontend/src/lib/design.ts TEMPLATES.
+TEMPLATES = (
+    "market", "boutique", "bazaar", "atelier", "thread", "bloom", "harvest", "spice",
+    "himal", "kiln", "circuit", "grid", "glow", "pure", "mono", "pop",
+)
 
 
 class StoreOut(ORM):
@@ -75,20 +79,30 @@ class FilterSettings(BaseModel):
 
 
 # Storefront design system. Keep in step with kinyo-frontend/src/lib/design.ts.
+Font = Literal["display", "sans", "serif", "elegant", "classic", "grotesk", "rounded", "condensed", "mono"]
+Hex = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
 class DesignTokens(BaseModel):
-    headingFont: Literal["display", "serif"] | None = None
-    page: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    headingFont: Font | None = None
+    bodyFont: Font | None = None
+    scheme: Literal["light", "dark"] | None = None
+    page: str | None = Hex
+    accent: str | None = Hex
     radius: int | None = Field(None, ge=0, le=32)
     frame: Literal["soft", "sharp", "outlined"] | None = None
     controls: Literal["pill", "boxed"] | None = None
     announce: Literal["brand", "dark"] | None = None
+    image: Literal["portrait", "tall", "square", "landscape"] | None = None
+    button: Literal["rounded", "pill", "square"] | None = None
 
 
 class DesignSections(BaseModel):
-    header: Literal["classic", "centered", "bar"] | None = None
-    intro: Literal["title", "featured", "block"] | None = None
-    card: Literal["standard", "editorial", "bold"] | None = None
-    grid: Literal["comfortable", "airy", "dense"] | None = None
+    header: Literal["classic", "centered", "bar", "minimal"] | None = None
+    intro: Literal["title", "featured", "block", "statement"] | None = None
+    card: Literal["standard", "editorial", "bold", "framed", "overlay"] | None = None
+    grid: Literal["comfortable", "airy", "dense", "large"] | None = None
+    footer: Literal["simple", "brand"] | None = None
 
 
 class DesignOverrides(BaseModel):
