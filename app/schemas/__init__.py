@@ -66,6 +66,11 @@ class Theme(BaseModel):
     template: str = "market"
     primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
     tagline: str = Field("", max_length=120)
+    # Optional homepage banner
+    banner_url: str | None = Field(None, max_length=600)
+    banner_title: str = Field("", max_length=80)
+    banner_subtitle: str = Field("", max_length=160)
+    banner_cta: str = Field("", max_length=30)
 
     @field_validator("template")
     @classmethod
@@ -81,6 +86,10 @@ class StoreSettings(BaseModel):
     shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     theme: Theme | None = None
+
+
+class StoreDeleteIn(BaseModel):
+    confirm: str  # must equal the store's address (slug)
 
 
 class PublicStore(ORM):

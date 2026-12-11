@@ -83,3 +83,30 @@ def check_own_media(tenant_id: UUID, urls: list[str]) -> None:
                 raise HTTPException(422, "Image does not belong to this store")
         elif not u.startswith(("https://", "http://")):
             raise HTTPException(422, "Invalid image address")
+
+
+async def delete_store_media(tenant_id: UUID) -> None:
+    """Best effort after a store is deleted: its photos go too. Never raises."""
+    import shutil
+
+    folder = media_root() / str(tenant_id)
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+    c = get_settings()
+    if not (c.supabase_url and c.supabase_service_key):
+        return
+    base = c.supabase_url.rstrip("/")
+    h = {"Authorization": f"Bearer {c.supabase_service_key}", "apikey": c.supabase_service_key}
+    try:
+        async with httpx.AsyncClient(timeout=30) as http:
+            while True:
+                r = await http.post(f"{base}/storage/v1/object/list/{c.supabase_bucket}", headers=h,
+                                    json={"prefix": str(tenant_id), "limit": 1000})
+                names = [f"{tenant_id}/{o['name']}" for o in (r.json() if r.status_code == 200 else []) if o.get("name")]
+                if not names:
+                    break
+                d = await http.request("DELETE", f"{base}/storage/v1/object/{c.supabase_bucket}", headers=h, json={"prefixes": names})
+                if d.status_code >= 300:
+                    break
+    except (httpx.HTTPError, ValueError):
+        pass

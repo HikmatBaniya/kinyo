@@ -148,3 +148,22 @@ async def test_product_search(client, seller_a, seller_b, admin_token):
     r = await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_a.h)
     assert sorted(p["title"] for p in r.json()) == ["Blue Cotton Kurta", "Secret Draft Kurta"]
     assert (await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_b.h)).json() == []
+
+
+async def test_banner_and_delete_store(client, seller_a, seller_b):
+    h, sid, slug = seller_a.h, seller_a.store["id"], seller_a.store["slug"]
+    theme = {"template": "market", "primary": "#14183a", "tagline": "", "banner_url": "https://example.com/b.jpg",
+             "banner_title": "Winter sale", "banner_subtitle": "Up to 30% off", "banner_cta": "Shop now"}
+    r = await client.patch("/v1/store/settings", json={"theme": theme}, headers=h)
+    assert r.status_code == 200 and r.json()["theme"]["banner_title"] == "Winter sale"
+    # another store's upload can't be used as a banner
+    bad = {**theme, "banner_url": f"/media/{seller_b.store['id']}/x.webp"}
+    assert (await client.patch("/v1/store/settings", json={"theme": bad}, headers=h)).status_code == 422
+
+    # only the owner, and only with the right confirmation
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": "wrong"}, headers=h)).status_code == 422
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": slug}, headers=seller_b.h)).status_code == 422
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": slug.upper()}, headers=h)).status_code == 204
+    assert (await client.get("/v1/stores/mine", headers={"Authorization": h["Authorization"]})).json() == []
+    assert (await client.get("/v1/store", headers=h)).status_code == 403
+    assert (await client.get("/v1/store", headers=seller_b.h)).status_code == 200  # others untouched

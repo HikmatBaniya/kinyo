@@ -2,7 +2,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
@@ -11,7 +11,7 @@ from app.core.security import hash_password
 from app.core.tenancy import bypass_rls
 from app.models import Invitation, InviteStatus, Membership, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, InvitationOut, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    AddMemberOut, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
 from app.services import media
 from app.services import team as team_svc
@@ -57,9 +57,23 @@ async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER
     data = body.model_dump(exclude_unset=True)
     if data.get("logo_url"):
         media.check_own_media(ctx.tenant.id, [data["logo_url"]])
+    if data.get("theme") and data["theme"].get("banner_url"):
+        media.check_own_media(ctx.tenant.id, [data["theme"]["banner_url"]])
     for k, v in data.items():
         setattr(ctx.tenant, k, v)
     return ctx.tenant
+
+
+@router.delete("/store", status_code=204)
+async def delete_store(body: StoreDeleteIn, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    """Permanently deletes the store with its products, orders, customers, team and invitations."""
+    if body.confirm.strip().lower() != ctx.tenant.slug:
+        raise HTTPException(422, f"Type {ctx.tenant.slug} to confirm")
+    tenant_id = ctx.tenant.id
+    async with bypass_rls(db):
+        await db.execute(delete(Tenant).where(Tenant.id == tenant_id))  # child rows go with it (ON DELETE CASCADE)
+    await db.commit()
+    await media.delete_store_media(tenant_id)
 
 
 # team
