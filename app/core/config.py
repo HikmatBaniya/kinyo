@@ -24,6 +24,17 @@ class Settings(BaseSettings):
     supabase_bucket: str = "kinyo-media"
     cors_origins: str = "http://localhost:3000"
 
+    # Google sign-in (OAuth 2.0 / OpenID Connect). Off unless both ID and secret are set.
+    auth_google_id: str = ""
+    auth_google_secret: str = ""
+    auth_secret: str = ""  # signs the short-lived OAuth state; falls back to jwt_secret
+    # Public URL of /v1/auth/google/callback, registered in Google Cloud. Empty = derived from the request.
+    auth_google_redirect_uri: str = ""
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.auth_google_id and self.auth_google_secret)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
