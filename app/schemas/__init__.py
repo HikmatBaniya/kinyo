@@ -3,7 +3,9 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
 from app.models import OrderStatus, PaymentStatus, ProductStatus, Role, StoreStatus
 
@@ -43,7 +45,11 @@ class StoreCreate(BaseModel):
     slug: str
 
 
-TEMPLATES = ("market", "boutique", "bazaar")
+# Keep in step with kinyo-frontend/src/lib/design.ts TEMPLATES.
+TEMPLATES = (
+    "market", "boutique", "bazaar", "atelier", "thread", "bloom", "harvest", "spice",
+    "himal", "kiln", "circuit", "grid", "glow", "pure", "mono", "pop",
+)
 
 
 class StoreOut(ORM):
@@ -62,10 +68,61 @@ class MyStoreOut(StoreOut):
     role: Role
 
 
+class FilterSettings(BaseModel):
+    """Which shopping filters the storefront shows. Off unless the owner turns them on."""
+    enabled: bool = False
+    category: bool = True
+    price: bool = True
+    stock: bool = True
+    sale: bool = True
+    sort: bool = True
+
+
+# Storefront design system. Keep in step with kinyo-frontend/src/lib/design.ts.
+Font = Literal["display", "sans", "serif", "elegant", "classic", "grotesk", "rounded", "condensed", "mono"]
+Hex = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class DesignTokens(BaseModel):
+    headingFont: Font | None = None
+    bodyFont: Font | None = None
+    scheme: Literal["light", "dark"] | None = None
+    page: str | None = Hex
+    accent: str | None = Hex
+    radius: int | None = Field(None, ge=0, le=32)
+    frame: Literal["soft", "sharp", "outlined"] | None = None
+    controls: Literal["pill", "boxed"] | None = None
+    announce: Literal["brand", "dark"] | None = None
+    image: Literal["portrait", "tall", "square", "landscape"] | None = None
+    button: Literal["rounded", "pill", "square"] | None = None
+
+
+class DesignSections(BaseModel):
+    header: Literal["classic", "centered", "bar", "minimal"] | None = None
+    intro: Literal["title", "featured", "block", "statement"] | None = None
+    card: Literal["standard", "editorial", "bold", "framed", "overlay"] | None = None
+    grid: Literal["comfortable", "airy", "dense", "large"] | None = None
+    footer: Literal["simple", "brand"] | None = None
+
+
+class DesignOverrides(BaseModel):
+    """Owner's changes on top of their template. Only values they changed are kept."""
+    tokens: DesignTokens = DesignTokens()
+    sections: DesignSections = DesignSections()
+
+
 class Theme(BaseModel):
     template: str = "market"
+    design: DesignOverrides = DesignOverrides()
     primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
     tagline: str = Field("", max_length=120)
+    header: Literal["both", "logo", "name"] = "both"  # what the store header shows
+    # Optional homepage banner
+    banner_url: str | None = Field(None, max_length=600)
+    banner_title: str = Field("", max_length=80)
+    banner_subtitle: str = Field("", max_length=160)
+    banner_cta: str = Field("", max_length=30)
+    filters: FilterSettings = FilterSettings()
 
     @field_validator("template")
     @classmethod
@@ -74,6 +131,11 @@ class Theme(BaseModel):
             raise ValueError("Unknown template")
         return v
 
+    @field_serializer("design")
+    def _design(self, d: DesignOverrides):
+        # Store only what the owner changed, so template updates reach everything else.
+        return {k: v for k, v in d.model_dump(exclude_none=True).items() if v}
+
 
 class StoreSettings(BaseModel):
     name: str | None = Field(None, min_length=2, max_length=120)
@@ -81,6 +143,26 @@ class StoreSettings(BaseModel):
     shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     theme: Theme | None = None
+
+
+class FacetCollection(BaseModel):
+    slug: str
+    title: str
+    count: int
+
+
+class FacetsOut(BaseModel):
+    total: int  # products matching the current filters
+    total_all: int
+    collections: list[FacetCollection]
+    price_min: Decimal | None
+    price_max: Decimal | None
+    on_sale_count: int
+    in_stock_count: int
+
+
+class StoreDeleteIn(BaseModel):
+    confirm: str  # must equal the store's address (slug)
 
 
 class PublicStore(ORM):
@@ -109,6 +191,56 @@ class MemberOut(BaseModel):
 
 class MemberRoleIn(BaseModel):
     role: Role
+
+
+class InvitationOut(BaseModel):
+    id: UUID
+    email: str
+    role: Role
+    status: str  # pending | expired | accepted | declined | revoked
+    created_at: datetime
+    expires_at: datetime
+    last_sent_at: datetime | None = None
+    send_count: int = 0
+    email_error: str | None = None
+    invited_by_name: str | None = None
+    link: str | None = None  # only right after it is created or resent: the server keeps just a hash
+
+
+class AddMemberOut(BaseModel):
+    """POST /store/members: existing accounts are added at once, everyone else is invited."""
+    kind: str  # "added" | "invited"
+    member: MemberOut | None = None
+    invitation: InvitationOut | None = None
+    email_sent: bool = False
+
+
+class InvitePublicOut(BaseModel):
+    store_name: str
+    inviter_name: str | None
+    email: str
+    role: Role
+    status: str
+    expires_at: datetime
+    account_exists: bool
+
+
+class MyInviteOut(BaseModel):
+    id: UUID
+    store_name: str
+    inviter_name: str | None
+    role: Role
+    expires_at: datetime
+
+
+class InviteRegisterIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class InviteAcceptedOut(BaseModel):
+    store_id: UUID
+    access_token: str | None = None  # set when the account was created from the link
 
 
 # catalogue

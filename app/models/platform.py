@@ -1,8 +1,9 @@
 import enum
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Enum, Index, text, ForeignKey, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +16,13 @@ class StoreStatus(str, enum.Enum):
     suspended = "suspended"
 
 
+class InviteStatus(str, enum.Enum):
+    pending = "pending"  # shown as "expired" once expires_at has passed
+    accepted = "accepted"
+    declined = "declined"
+    revoked = "revoked"
+
+
 class Role(str, enum.Enum):
     owner = "owner"
     manager = "manager"
@@ -25,7 +33,9 @@ class User(IdMixin, TimestampMixin, Base):
     __tablename__ = "kinyo_users"
 
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    # None for accounts created through Google that never set a password.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(120))
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
@@ -56,3 +66,30 @@ class Membership(IdMixin, TimestampMixin, TenantOwned, Base):
         UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="CASCADE"), index=True
     )
     role: Mapped[Role] = mapped_column(Enum(Role, name="kinyo_role"))
+
+
+class Invitation(IdMixin, TimestampMixin, TenantOwned, Base):
+    """An emailed invite for someone without a Kinyo account. Only a hash of the link token is stored."""
+    __tablename__ = "kinyo_invitations"
+    __table_args__ = (
+        # One open invite per email per store.
+        Index("uq_kinyo_invitations_open", "tenant_id", "email", unique=True, postgresql_where=text("status = 'pending'")),
+    )
+
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    role: Mapped[Role] = mapped_column(Enum(Role, name="kinyo_role", create_type=False))
+    status: Mapped[InviteStatus] = mapped_column(
+        Enum(InviteStatus, name="kinyo_invite_status"), default=InviteStatus.pending, server_default="pending"
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="SET NULL"), nullable=True
+    )
+    accepted_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="SET NULL"), nullable=True
+    )
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    send_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    email_error: Mapped[str | None] = mapped_column(String(300), nullable=True)

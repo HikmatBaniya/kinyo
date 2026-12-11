@@ -148,3 +148,56 @@ async def test_product_search(client, seller_a, seller_b, admin_token):
     r = await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_a.h)
     assert sorted(p["title"] for p in r.json()) == ["Blue Cotton Kurta", "Secret Draft Kurta"]
     assert (await client.get("/v1/store/products", params={"q": "kurta"}, headers=seller_b.h)).json() == []
+
+
+async def test_banner_and_delete_store(client, seller_a, seller_b):
+    h, sid, slug = seller_a.h, seller_a.store["id"], seller_a.store["slug"]
+    theme = {"template": "market", "primary": "#14183a", "tagline": "", "banner_url": "https://example.com/b.jpg",
+             "banner_title": "Winter sale", "banner_subtitle": "Up to 30% off", "banner_cta": "Shop now"}
+    r = await client.patch("/v1/store/settings", json={"theme": theme}, headers=h)
+    assert r.status_code == 200 and r.json()["theme"]["banner_title"] == "Winter sale"
+    # another store's upload can't be used as a banner
+    bad = {**theme, "banner_url": f"/media/{seller_b.store['id']}/x.webp"}
+    assert (await client.patch("/v1/store/settings", json={"theme": bad}, headers=h)).status_code == 422
+
+    # only the owner, and only with the right confirmation
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": "wrong"}, headers=h)).status_code == 422
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": slug}, headers=seller_b.h)).status_code == 422
+    assert (await client.request("DELETE", "/v1/store", json={"confirm": slug.upper()}, headers=h)).status_code == 204
+    assert (await client.get("/v1/stores/mine", headers={"Authorization": h["Authorization"]})).json() == []
+    assert (await client.get("/v1/store", headers=h)).status_code == 403
+    assert (await client.get("/v1/store", headers=seller_b.h)).status_code == 200  # others untouched
+
+
+async def test_header_display_choice(client, seller_a):
+    base = {"template": "market", "primary": "#14183a", "tagline": ""}
+    r = await client.patch("/v1/store/settings", json={"theme": base}, headers=seller_a.h)
+    assert r.json()["theme"]["header"] == "both"  # default keeps logo and name
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "header": "logo"}}, headers=seller_a.h)
+    assert r.status_code == 200 and r.json()["theme"]["header"] == "logo"
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "header": "banner"}}, headers=seller_a.h)).status_code == 422
+
+
+async def test_design_overrides_store_only_changes(client, seller_a):
+    base = {"template": "boutique", "primary": "#14183a", "tagline": ""}
+    r = await client.patch("/v1/store/settings", json={"theme": base}, headers=seller_a.h)
+    assert r.json()["theme"]["design"] == {}  # nothing changed: follow the template fully
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "design": {"tokens": {"radius": 8}, "sections": {"card": "bold"}}}}, headers=seller_a.h)
+    assert r.status_code == 200
+    assert r.json()["theme"]["design"] == {"tokens": {"radius": 8}, "sections": {"card": "bold"}}
+    for bad in ({"sections": {"card": "fancy"}}, {"tokens": {"radius": 99}}, {"tokens": {"page": "red"}}):
+        assert (await client.patch("/v1/store/settings", json={"theme": {**base, "design": bad}}, headers=seller_a.h)).status_code == 422
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "template": "nope"}}, headers=seller_a.h)).status_code == 422
+
+
+async def test_all_templates_and_new_design_values(client, seller_a):
+    from app.schemas import TEMPLATES
+    base = {"primary": "#14183a", "tagline": ""}
+    assert len(TEMPLATES) == 16
+    for tpl in TEMPLATES:
+        assert (await client.patch("/v1/store/settings", json={"theme": {**base, "template": tpl}}, headers=seller_a.h)).status_code == 200
+    d = {"tokens": {"scheme": "dark", "bodyFont": "mono", "accent": "#22d3ee", "image": "landscape", "button": "pill"},
+         "sections": {"header": "minimal", "intro": "statement", "card": "overlay", "grid": "large", "footer": "brand"}}
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "template": "circuit", "design": d}}, headers=seller_a.h)
+    assert r.status_code == 200 and r.json()["theme"]["design"] == d
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "design": {"tokens": {"bodyFont": "comic"}}}}, headers=seller_a.h)).status_code == 422

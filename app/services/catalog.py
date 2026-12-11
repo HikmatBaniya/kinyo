@@ -248,3 +248,86 @@ async def facets(db: AsyncSession) -> tuple[dict[str, int], list[str], list[str]
     brands = [b for (b,) in (await db.execute(select(Product.brand).where(Product.brand != "").distinct().order_by(Product.brand))).all()]
     tag_rows = (await db.execute(select(func.jsonb_array_elements_text(Product.tags).label("t")).distinct())).all()
     return counts, brands, sorted(t for (t,) in tag_rows)
+
+
+# ---------------------------------------------------------------- storefront filters
+STOREFRONT_SORTS = ("featured", "newest", "price_asc", "price_desc")
+
+
+def min_price_expr():
+    """Lowest variant price of the current product row (what the card shows)."""
+    return select(func.min(ProductVariant.price)).where(ProductVariant.product_id == Product.id).correlate(Product).scalar_subquery()
+
+
+def available_clause():
+    """At least one variant can be bought: stock not tracked, or something left after reservations."""
+    return exists().where(
+        ProductVariant.product_id == Product.id,
+        InventoryItem.variant_id == ProductVariant.id,
+        or_(InventoryItem.track_inventory.is_(False), InventoryItem.on_hand - InventoryItem.reserved > 0),
+    )
+
+
+def on_sale_clause():
+    return exists().where(
+        ProductVariant.product_id == Product.id,
+        ProductVariant.compare_at_price.is_not(None),
+        ProductVariant.compare_at_price > ProductVariant.price,
+    )
+
+
+def storefront_query(q=None, collection=None, min_price=None, max_price=None, in_stock=False, on_sale=False) -> Select:
+    stmt = select(Product).where(Product.status == ProductStatus.published)
+    clause = search_clause(q)
+    if clause is not None:
+        stmt = stmt.where(clause)
+    if collection:
+        stmt = stmt.where(Product.collections.any(Collection.slug == collection))
+    price = min_price_expr()
+    if min_price is not None:
+        stmt = stmt.where(price >= min_price)
+    if max_price is not None:
+        stmt = stmt.where(price <= max_price)
+    if in_stock:
+        stmt = stmt.where(available_clause())
+    if on_sale:
+        stmt = stmt.where(on_sale_clause())
+    return stmt
+
+
+def apply_sort(stmt: Select, sort: str) -> Select:
+    price = min_price_expr()
+    order = {
+        "newest": [Product.created_at.desc()],
+        "price_asc": [price.asc(), Product.created_at.desc()],
+        "price_desc": [price.desc(), Product.created_at.desc()],
+    }.get(sort, [Product.featured.desc(), Product.created_at.desc()])
+    return stmt.order_by(*order)
+
+
+async def storefront_facets(db: AsyncSession, filtered: Select) -> dict:
+    """What the filter bar can offer, over all published products, plus how many match the current filters."""
+    base = select(Product.id).where(Product.status == ProductStatus.published).subquery()
+    price = (await db.execute(
+        select(func.min(ProductVariant.price), func.max(ProductVariant.price)).where(ProductVariant.product_id.in_(select(base.c.id)))
+    )).one()
+    cols = (await db.execute(
+        select(Collection.slug, Collection.title, func.count(ProductCollection.product_id))
+        .join(ProductCollection, ProductCollection.collection_id == Collection.id)
+        .where(ProductCollection.product_id.in_(select(base.c.id)))
+        .group_by(Collection.id).order_by(Collection.title)
+    )).all()
+    pub = select(Product).where(Product.status == ProductStatus.published)
+    total_all = (await db.execute(select(func.count()).select_from(pub.subquery()))).scalar_one()
+    sale = (await db.execute(select(func.count()).select_from(pub.where(on_sale_clause()).subquery()))).scalar_one()
+    avail = (await db.execute(select(func.count()).select_from(pub.where(available_clause()).subquery()))).scalar_one()
+    total = (await db.execute(select(func.count()).select_from(filtered.subquery()))).scalar_one()
+    return {
+        "total": total,
+        "total_all": total_all,
+        "collections": [{"slug": s, "title": t, "count": n} for s, t, n in cols],
+        "price_min": price[0],
+        "price_max": price[1],
+        "on_sale_count": sale,
+        "in_stock_count": avail,
+    }

@@ -18,12 +18,15 @@ async def test_team_lifecycle(client, seller_a):
     gita_email, gita_tok = await _user(client, "Gita")
     as_ = lambda tok: {"Authorization": f"Bearer {tok}", "X-Store-Id": sid}  # noqa: E731
 
-    assert (await client.post("/v1/store/members", json={"email": "nobody" + DOMAIN, "role": "staff"}, headers=owner)).status_code == 404
+    r = await client.post("/v1/store/members", json={"email": f"nobody{uuid.uuid4().hex[:6]}{DOMAIN}", "role": "staff"}, headers=owner)
+    assert r.status_code == 201 and r.json()["kind"] == "invited"  # no account: invited instead of refused
     assert (await client.post("/v1/store/members", json={"email": ram_email, "role": "owner"}, headers=owner)).status_code == 422
     ram = (await client.post("/v1/store/members", json={"email": ram_email, "role": "staff"}, headers=owner)).json()
+    assert ram["kind"] == "added"
+    ram = ram["member"]
     assert ram["role"] == "staff" and ram["joined_at"]
     assert (await client.post("/v1/store/members", json={"email": ram_email, "role": "staff"}, headers=owner)).status_code == 409
-    gita = (await client.post("/v1/store/members", json={"email": gita_email, "role": "manager"}, headers=owner)).json()
+    gita = (await client.post("/v1/store/members", json={"email": gita_email, "role": "manager"}, headers=owner)).json()["member"]
 
     # everyone can see the team, ordered owner → manager → staff; only the owner can change it
     team = (await client.get("/v1/store/members", headers=as_(ram_tok))).json()
