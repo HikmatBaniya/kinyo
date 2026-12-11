@@ -167,3 +167,12 @@ async def test_banner_and_delete_store(client, seller_a, seller_b):
     assert (await client.get("/v1/stores/mine", headers={"Authorization": h["Authorization"]})).json() == []
     assert (await client.get("/v1/store", headers=h)).status_code == 403
     assert (await client.get("/v1/store", headers=seller_b.h)).status_code == 200  # others untouched
+
+
+async def test_header_display_choice(client, seller_a):
+    base = {"template": "market", "primary": "#14183a", "tagline": ""}
+    r = await client.patch("/v1/store/settings", json={"theme": base}, headers=seller_a.h)
+    assert r.json()["theme"]["header"] == "both"  # default keeps logo and name
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "header": "logo"}}, headers=seller_a.h)
+    assert r.status_code == 200 and r.json()["theme"]["header"] == "logo"
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "header": "banner"}}, headers=seller_a.h)).status_code == 422

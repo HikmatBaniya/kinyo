@@ -3,6 +3,8 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.models import OrderStatus, PaymentStatus, ProductStatus, Role, StoreStatus
@@ -76,6 +78,7 @@ class Theme(BaseModel):
     template: str = "market"
     primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
     tagline: str = Field("", max_length=120)
+    header: Literal["both", "logo", "name"] = "both"  # what the store header shows
     # Optional homepage banner
     banner_url: str | None = Field(None, max_length=600)
     banner_title: str = Field("", max_length=80)
