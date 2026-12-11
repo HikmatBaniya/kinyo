@@ -104,16 +104,63 @@ class MemberOut(BaseModel):
     email: EmailStr
     full_name: str
     role: Role
+    joined_at: datetime | None = None
+
+
+class MemberRoleIn(BaseModel):
+    role: Role
 
 
 # catalogue
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+Money = Field(ge=0, max_digits=12, decimal_places=2)
+
+
+def _clean_tags(v: list[str]) -> list[str]:
+    out: list[str] = []
+    for t in v:
+        t = " ".join(str(t).split()).lower()[:40]
+        if t and t not in out:
+            out.append(t)
+    return out[:20]
+
+
+def _check_slug(v: str | None) -> str | None:
+    if v is not None and not SLUG_RE.match(v):
+        raise ValueError("slug must be lowercase letters, digits and hyphens")
+    return v
+
+
 class VariantIn(BaseModel):
+    id: UUID | None = None  # set when updating an existing variant through PATCH /products/{id}
     sku: str = Field(min_length=1, max_length=64)
-    title: str = "Default"
-    price: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    title: str = Field("Default", min_length=1, max_length=120)
+    price: Decimal = Money
+    compare_at_price: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    cost_price: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     options: dict = {}
     on_hand: int = Field(0, ge=0)
     track_inventory: bool = True
+
+    @field_validator("sku", "title")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("cannot be blank")
+        return v
+
+    @field_validator("compare_at_price")
+    @classmethod
+    def _sale(cls, v, info):
+        price = info.data.get("price")
+        if v is not None and price is not None and v <= price:
+            raise ValueError("regular price must be higher than the sale price")
+        return v
+
+
+def _cents(d: Decimal | None) -> Decimal | None:
+    return None if d is None else Decimal(d).quantize(Decimal("0.01"))
 
 
 class VariantOut(ORM):
@@ -121,16 +168,19 @@ class VariantOut(ORM):
     sku: str
     title: str
     price: Decimal
+    compare_at_price: Decimal | None = None
+    cost_price: Decimal | None = None
     options: dict
     on_hand: int = 0
     reserved: int = 0
     track_inventory: bool = True
 
     @classmethod
-    def from_variant(cls, v) -> "VariantOut":
+    def from_variant(cls, v, private: bool = True) -> "VariantOut":
         inv = v.inventory
         return cls(
-            id=v.id, sku=v.sku, title=v.title, price=v.price, options=v.options,
+            id=v.id, sku=v.sku, title=v.title, price=_cents(v.price), compare_at_price=_cents(v.compare_at_price),
+            cost_price=_cents(v.cost_price) if private else None, options=v.options,
             on_hand=inv.on_hand if inv else 0, reserved=inv.reserved if inv else 0,
             track_inventory=inv.track_inventory if inv else False,
         )
@@ -139,46 +189,77 @@ class VariantOut(ORM):
 class ProductCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     slug: str | None = None
+    short_description: str = Field("", max_length=300)
     description: str = ""
+    brand: str = Field("", max_length=120)
+    tags: list[str] = []
+    featured: bool = False
     status: ProductStatus = ProductStatus.draft
-    images: list[str] = []
+    images: list[str] = Field([], max_length=12)
     collection_ids: list[UUID] = []
-    variants: list[VariantIn] = Field(min_length=1)
+    variants: list[VariantIn] = Field(min_length=1, max_length=100)
 
-    @field_validator("slug")
-    @classmethod
-    def _slug(cls, v):
-        if v is not None and not re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", v):
-            raise ValueError("slug must be lowercase letters, digits and hyphens")
-        return v
+    _slug = field_validator("slug")(classmethod(lambda cls, v: _check_slug(v)))
+    _tags = field_validator("tags")(classmethod(lambda cls, v: _clean_tags(v)))
 
 
 class ProductUpdate(BaseModel):
-    title: str | None = None
+    """Every field is optional; only the ones sent change. `variants`, when sent, is the full list:
+    items with an id are updated, items without are added, and missing ones are removed."""
+    title: str | None = Field(None, min_length=1, max_length=200)
+    slug: str | None = None
+    short_description: str | None = Field(None, max_length=300)
     description: str | None = None
+    brand: str | None = Field(None, max_length=120)
+    tags: list[str] | None = None
+    featured: bool | None = None
     status: ProductStatus | None = None
-    images: list[str] | None = None
+    images: list[str] | None = Field(None, max_length=12)
     collection_ids: list[UUID] | None = None
+    variants: list[VariantIn] | None = Field(None, min_length=1, max_length=100)
+
+    _slug = field_validator("slug")(classmethod(lambda cls, v: _check_slug(v)))
+    _tags = field_validator("tags")(classmethod(lambda cls, v: None if v is None else _clean_tags(v)))
 
 
 class ProductOut(BaseModel):
     id: UUID
     title: str
     slug: str
+    short_description: str = ""
     description: str
+    brand: str = ""
+    tags: list[str] = []
+    featured: bool = False
     status: ProductStatus
     images: list
     collection_ids: list[UUID]
     variants: list[VariantOut]
     created_at: datetime
+    updated_at: datetime | None = None
 
     @classmethod
-    def from_product(cls, p) -> "ProductOut":
+    def from_product(cls, p, private: bool = True) -> "ProductOut":
         return cls(
-            id=p.id, title=p.title, slug=p.slug, description=p.description, status=p.status, images=p.images,
-            collection_ids=[c.id for c in p.collections], variants=[VariantOut.from_variant(v) for v in p.variants],
-            created_at=p.created_at,
+            id=p.id, title=p.title, slug=p.slug, short_description=p.short_description, description=p.description,
+            brand=p.brand, tags=p.tags or [], featured=p.featured, status=p.status, images=p.images,
+            collection_ids=[c.id for c in p.collections],
+            variants=[VariantOut.from_variant(v, private) for v in p.variants],
+            created_at=p.created_at, updated_at=p.updated_at,
         )
+
+
+class ProductPage(BaseModel):
+    items: list[ProductOut]
+    total: int
+    counts: dict[str, int]  # products per status, ignoring the other filters (for the tabs)
+    brands: list[str]
+    tags: list[str]
+
+
+class BulkAction(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=200)
+    action: str = Field(pattern="^(publish|draft|archive|feature|unfeature|delete)$")
 
 
 class StockUpdate(BaseModel):

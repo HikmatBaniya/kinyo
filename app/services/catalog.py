@@ -2,12 +2,15 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from slugify import slugify
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Select, and_, delete, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Collection, InventoryItem, Product, ProductVariant
-from app.schemas import ProductCreate, VariantIn
+from app.models import Collection, InventoryItem, Product, ProductStatus, ProductVariant
+from app.models.catalog import ProductCollection
+from app.schemas import ProductCreate, ProductUpdate, VariantIn
+
+LOW_STOCK = 3
 
 
 async def unique_slug(db: AsyncSession, model, base: str) -> str:
@@ -18,11 +21,45 @@ async def unique_slug(db: AsyncSession, model, base: str) -> str:
     return slug
 
 
-def build_variant(v: VariantIn) -> ProductVariant:
+def build_variant(v: VariantIn, position: int = 0) -> ProductVariant:
     return ProductVariant(
-        sku=v.sku, title=v.title, price=v.price, options=v.options,
+        sku=v.sku, title=v.title, price=v.price, compare_at_price=v.compare_at_price, cost_price=v.cost_price,
+        options=v.options, position=position,
         inventory=InventoryItem(on_hand=v.on_hand, track_inventory=v.track_inventory),
     )
+
+
+def _no_duplicate_skus(variants: list[VariantIn]) -> None:
+    seen: set[str] = set()
+    for v in variants:
+        key = v.sku.lower()
+        if key in seen:
+            raise HTTPException(422, f"SKU {v.sku} is used twice in this product")
+        seen.add(key)
+
+
+async def _sku_taken(db: AsyncSession, skus: list[str], exclude_product: UUID | None = None) -> str | None:
+    stmt = select(ProductVariant.sku).where(func.lower(ProductVariant.sku).in_([s.lower() for s in skus]))
+    if exclude_product:
+        stmt = stmt.where(ProductVariant.product_id != exclude_product)
+    return (await db.execute(stmt.limit(1))).scalar_one_or_none()
+
+
+async def _slug_taken(db: AsyncSession, slug: str, exclude: UUID | None = None) -> bool:
+    stmt = select(Product.id).where(Product.slug == slug)
+    if exclude:
+        stmt = stmt.where(Product.id != exclude)
+    return (await db.execute(stmt.limit(1))).first() is not None
+
+
+async def set_collections(db: AsyncSession, p: Product, ids: list[UUID]) -> None:
+    """Replace a product's categories. Writes link rows as ORM objects so they get the store's tenant_id."""
+    wanted = await load_collections(db, ids)
+    await db.flush()  # the product needs its id
+    await db.execute(delete(ProductCollection).where(ProductCollection.product_id == p.id))
+    db.add_all(ProductCollection(product_id=p.id, collection_id=c.id) for c in wanted)
+    await db.flush()
+    await db.refresh(p, ["collections"])
 
 
 async def load_collections(db: AsyncSession, ids: list[UUID]) -> list[Collection]:
@@ -35,18 +72,25 @@ async def load_collections(db: AsyncSession, ids: list[UUID]) -> list[Collection
 
 
 async def create_product(db: AsyncSession, body: ProductCreate) -> Product:
+    _no_duplicate_skus(body.variants)
+    if taken := await _sku_taken(db, [v.sku for v in body.variants]):
+        raise HTTPException(409, f"SKU {taken} is already used by another product")
+    if body.slug and await _slug_taken(db, body.slug):
+        raise HTTPException(409, f"Another product already uses the address /{body.slug}")
     p = Product(
-        title=body.title,
+        title=body.title.strip(),
         slug=body.slug or await unique_slug(db, Product, body.title),
-        description=body.description, status=body.status, images=body.images,
+        short_description=body.short_description.strip(), description=body.description,
+        brand=body.brand.strip(), tags=body.tags, featured=body.featured,
+        status=body.status, images=body.images,
     )
-    p.variants = [build_variant(v) for v in body.variants]
-    p.collections = await load_collections(db, body.collection_ids)
+    p.variants = [build_variant(v, i) for i, v in enumerate(body.variants)]
     db.add(p)
     try:
         await db.flush()
     except IntegrityError as e:
         raise HTTPException(409, "Slug or SKU already exists in this store") from e
+    await set_collections(db, p, body.collection_ids)
     return p
 
 
@@ -65,6 +109,142 @@ def search_clause(q: str | None):
         parts.append(or_(
             Product.title.ilike(like, escape=BS),
             Product.description.ilike(like, escape=BS),
+            Product.brand.ilike(like, escape=BS),
             Product.variants.any(ProductVariant.sku.ilike(like, escape=BS)),
         ))
     return and_(*parts)
+
+
+async def update_product(db: AsyncSession, p: Product, body: ProductUpdate) -> Product:
+    data = body.model_dump(exclude_unset=True)
+    if "slug" in data and data["slug"] and data["slug"] != p.slug and await _slug_taken(db, data["slug"], p.id):
+        raise HTTPException(409, f"Another product already uses the address /{data['slug']}")
+    if (ids := data.pop("collection_ids", None)) is not None:
+        await set_collections(db, p, ids)
+    variants = data.pop("variants", None)
+    if variants is not None:
+        await _sync_variants(db, p, body.variants or [])
+    for k, v in data.items():
+        if v is None and k in ("title", "slug", "status"):
+            continue  # explicit null for a required field: keep what is there
+        if isinstance(v, str) and k in ("title", "brand", "short_description"):
+            v = v.strip()
+        setattr(p, k, v)
+    try:
+        await db.flush()
+    except IntegrityError as e:
+        raise HTTPException(409, "Slug or SKU already exists in this store") from e
+    return p
+
+
+async def _sync_variants(db: AsyncSession, p: Product, incoming: list[VariantIn]) -> None:
+    """Make the product's variants match `incoming`: update by id, add new ones, remove the rest.
+    Stock can never drop below what open orders have reserved, and reserved variants cannot be removed."""
+    _no_duplicate_skus(incoming)
+    if taken := await _sku_taken(db, [v.sku for v in incoming], exclude_product=p.id):
+        raise HTTPException(409, f"SKU {taken} is already used by another product")
+    current = {v.id: v for v in p.variants}
+    keep_ids = {v.id for v in incoming if v.id}
+    unknown = keep_ids - current.keys()
+    if unknown:
+        raise HTTPException(422, "A variant in the request does not belong to this product")
+    for v in list(p.variants):
+        if v.id not in keep_ids:
+            if v.inventory and v.inventory.reserved > 0:
+                raise HTTPException(422, f"{v.title} ({v.sku}) has {v.inventory.reserved} units in open orders, so it cannot be removed yet")
+            p.variants.remove(v)
+    # Removing first avoids unique (tenant, sku) clashes when an SKU moves to a new row.
+    await db.flush()
+    for pos, data in enumerate(incoming):
+        if data.id:
+            v = current[data.id]
+            reserved = v.inventory.reserved if v.inventory else 0
+            if data.on_hand < reserved:
+                raise HTTPException(422, f"{v.title} ({v.sku}) has {reserved} units reserved by open orders, so stock cannot go below that")
+            v.sku, v.title, v.price = data.sku, data.title, data.price
+            v.compare_at_price, v.cost_price, v.options, v.position = data.compare_at_price, data.cost_price, data.options, pos
+            if v.inventory:
+                v.inventory.on_hand, v.inventory.track_inventory = data.on_hand, data.track_inventory
+            else:
+                v.inventory = InventoryItem(on_hand=data.on_hand, track_inventory=data.track_inventory)
+        else:
+            p.variants.append(build_variant(data, pos))
+
+
+# ---------------------------------------------------------------- listing
+
+def _available():
+    inv = InventoryItem
+    return inv.on_hand - inv.reserved
+
+
+def availability_clause(kind: str | None):
+    """in_stock: something can be bought. out_of_stock: nothing can. low_stock: a tracked size is nearly gone."""
+    sellable = exists().where(
+        ProductVariant.product_id == Product.id, InventoryItem.variant_id == ProductVariant.id,
+        or_(InventoryItem.track_inventory.is_(False), _available() > 0),
+    )
+    if kind == "in_stock":
+        return sellable
+    if kind == "out_of_stock":
+        return ~sellable
+    if kind == "low_stock":
+        return exists().where(
+            ProductVariant.product_id == Product.id, InventoryItem.variant_id == ProductVariant.id,
+            InventoryItem.track_inventory.is_(True), _available() <= LOW_STOCK,
+        )
+    return None
+
+
+def _min_price():
+    return select(func.min(ProductVariant.price)).where(ProductVariant.product_id == Product.id).correlate(Product).scalar_subquery()
+
+
+SORTS = {
+    "newest": lambda: (Product.created_at.desc(), Product.id),
+    "oldest": lambda: (Product.created_at.asc(), Product.id),
+    "price_asc": lambda: (_min_price().asc().nulls_last(), Product.id),
+    "price_desc": lambda: (_min_price().desc().nulls_last(), Product.id),
+    "name_asc": lambda: (func.lower(Product.title).asc(), Product.id),
+    "name_desc": lambda: (func.lower(Product.title).desc(), Product.id),
+    "updated": lambda: (Product.updated_at.desc(), Product.id),
+}
+
+
+def filtered(
+    *, q: str | None = None, status: ProductStatus | None = None, include_archived: bool = True,
+    collection: UUID | None = None, availability: str | None = None, min_price=None, max_price=None,
+    brand: str | None = None, tag: str | None = None, featured: bool | None = None,
+) -> Select:
+    """One row per product, whatever the number of variants: variant conditions use EXISTS, never a join."""
+    stmt = select(Product)
+    if status:
+        stmt = stmt.where(Product.status == status)
+    elif not include_archived:
+        stmt = stmt.where(Product.status != ProductStatus.archived)
+    if (clause := search_clause(q)) is not None:
+        stmt = stmt.where(clause)
+    if collection:
+        stmt = stmt.where(Product.collections.any(Collection.id == collection))
+    if (clause := availability_clause(availability)) is not None:
+        stmt = stmt.where(clause)
+    if min_price is not None:
+        stmt = stmt.where(Product.variants.any(ProductVariant.price >= min_price))
+    if max_price is not None:
+        stmt = stmt.where(Product.variants.any(ProductVariant.price <= max_price))
+    if brand:
+        stmt = stmt.where(func.lower(Product.brand) == brand.lower())
+    if tag:
+        stmt = stmt.where(Product.tags.contains([tag.lower()]))
+    if featured is not None:
+        stmt = stmt.where(Product.featured.is_(featured))
+    return stmt
+
+
+async def facets(db: AsyncSession) -> tuple[dict[str, int], list[str], list[str]]:
+    rows = (await db.execute(select(Product.status, func.count()).group_by(Product.status))).all()
+    counts = {s.value: 0 for s in ProductStatus} | {st.value: n for st, n in rows}
+    counts["all"] = counts["draft"] + counts["published"]  # "All" hides archived, like the default list
+    brands = [b for (b,) in (await db.execute(select(Product.brand).where(Product.brand != "").distinct().order_by(Product.brand))).all()]
+    tag_rows = (await db.execute(select(func.jsonb_array_elements_text(Product.tags).label("t")).distinct())).all()
+    return counts, brands, sorted(t for (t,) in tag_rows)

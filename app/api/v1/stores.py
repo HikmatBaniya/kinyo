@@ -10,7 +10,7 @@ from app.core.security import hash_password
 from app.core.tenancy import bypass_rls
 from app.models import Membership, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    MemberInvite, MemberOut, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
 from app.services import media
 from app.services import tenants as svc
@@ -22,6 +22,13 @@ OWNER = require_roles(Role.owner)
 @router.post("/stores", response_model=StoreOut, status_code=201)
 async def create_store(body: StoreCreate, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     return await svc.create_store(db, user.id, body.name, body.slug)
+
+
+@router.get("/stores/slug-available")
+async def slug_available(slug: str, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Live check for the create-store form; the same rules create_store enforces."""
+    ok, reason, suggestion = await svc.slug_status(db, slug)
+    return {"slug": slug.lower(), "available": ok, "reason": reason, "suggestion": suggestion}
 
 
 @router.get("/stores/mine", response_model=list[MyStoreOut])
@@ -53,27 +60,80 @@ async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER
     return ctx.tenant
 
 
-# staff
+# team
+ROLE_ORDER = {Role.owner: 0, Role.manager: 1, Role.staff: 2}
+
+
+def _out(m: Membership, u: User) -> MemberOut:
+    return MemberOut(user_id=u.id, email=u.email, full_name=u.full_name, role=m.role, joined_at=m.created_at)
+
+
+async def _member(db: AsyncSession, user_id: UUID) -> tuple[Membership, User]:
+    row = (await db.execute(select(Membership, User).join(User, User.id == Membership.user_id).where(Membership.user_id == user_id))).first()
+    if not row:
+        raise HTTPException(404, "That person isn't on this team")
+    return row[0], row[1]
+
+
 @router.get("/store/members", response_model=list[MemberOut])
-async def list_members(ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
-    rows = (
-        await db.execute(select(Membership, User).join(User, User.id == Membership.user_id))
-    ).all()
-    return [MemberOut(user_id=u.id, email=u.email, full_name=u.full_name, role=m.role) for m, u in rows]
+async def list_members(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Everyone on the team can see who else is on it; only the owner can change it."""
+    rows = (await db.execute(select(Membership, User).join(User, User.id == Membership.user_id))).all()
+    rows.sort(key=lambda r: (ROLE_ORDER[r[0].role], r[0].created_at))
+    return [_out(m, u) for m, u in rows]
 
 
 @router.post("/store/members", response_model=MemberOut, status_code=201)
 async def invite_member(body: MemberInvite, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
     if body.role == Role.owner:
-        raise HTTPException(422, "Cannot invite another owner")
+        raise HTTPException(422, "A store has one owner. Add them as a manager, then transfer ownership.")
     user = (await db.execute(select(User).where(User.email == body.email.lower()))).scalar_one_or_none()
     if not user:
-        raise HTTPException(404, "No registered user with that email; ask them to register first")
+        raise HTTPException(404, "No Kinyo account uses that email. Ask them to sign up first, then add them here.")
     if (await db.execute(select(Membership.id).where(Membership.user_id == user.id))).first():
-        raise HTTPException(409, "Already a member")
-    db.add(Membership(tenant_id=ctx.tenant.id, user_id=user.id, role=body.role))
+        raise HTTPException(409, f"{user.full_name} is already on this team")
+    m = Membership(tenant_id=ctx.tenant.id, user_id=user.id, role=body.role)
+    db.add(m)
     await db.flush()
-    return MemberOut(user_id=user.id, email=user.email, full_name=user.full_name, role=body.role)
+    await db.refresh(m)
+    return _out(m, user)
+
+
+@router.patch("/store/members/{user_id}", response_model=MemberOut)
+async def change_role(user_id: UUID, body: MemberRoleIn, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    if body.role == Role.owner:
+        raise HTTPException(422, "Use transfer ownership to make someone the owner")
+    m, u = await _member(db, user_id)
+    if m.role == Role.owner:
+        raise HTTPException(422, "Transfer ownership to someone else before changing your own role")
+    m.role = body.role
+    await db.flush()
+    return _out(m, u)
+
+
+@router.post("/store/members/{user_id}/transfer-ownership", response_model=list[MemberOut])
+async def transfer_ownership(user_id: UUID, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    """The chosen member becomes the owner; the current owner stays on as a manager."""
+    if user_id == ctx.user.id:
+        raise HTTPException(422, "You already own this store")
+    target, _ = await _member(db, user_id)
+    me, _ = await _member(db, ctx.user.id)
+    target.role, me.role = Role.owner, Role.manager
+    await db.flush()
+    return await list_members(ctx, db)
+
+
+@router.delete("/store/members/{user_id}", status_code=204)
+async def remove_member(user_id: UUID, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """The owner can remove anyone else; any other member can remove themselves (leave)."""
+    leaving = user_id == ctx.user.id
+    if not leaving and ctx.role != Role.owner:
+        raise HTTPException(403, "Only the owner can remove people")
+    m, _ = await _member(db, user_id)
+    if m.role == Role.owner:
+        raise HTTPException(422, "The owner can't leave. Transfer ownership first.")
+    await db.delete(m)
+    await db.flush()
 
 
 # platform administration

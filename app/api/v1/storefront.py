@@ -41,8 +41,8 @@ async def products(
         stmt = stmt.where(clause)
     if collection:
         stmt = stmt.where(Product.collections.any(Collection.slug == collection))
-    stmt = stmt.order_by(Product.created_at.desc()).limit(limit).offset(offset)
-    return [ProductOut.from_product(p) for p in (await db.execute(stmt)).scalars().all()]
+    stmt = stmt.order_by(Product.featured.desc(), Product.created_at.desc()).limit(limit).offset(offset)  # featured first
+    return [ProductOut.from_product(p, private=False) for p in (await db.execute(stmt)).scalars().all()]
 
 
 @router.get("/products/{slug}", response_model=ProductOut)
@@ -52,7 +52,7 @@ async def product(slug: str, t: Tenant = Depends(storefront_tenant), db: AsyncSe
     ).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Product not found")
-    return ProductOut.from_product(p)
+    return ProductOut.from_product(p, private=False)
 
 
 @router.get("/collections", response_model=list[CollectionOut])
