@@ -157,3 +157,38 @@ async def test_path_mode_resolves_by_slug(client, seller_a, seller_b, admin_toke
     vid = (await client.get("/v1/public/products", headers=h)).json()[0]["variants"][0]["id"]
     assert (await client.put("/v1/public/cart/items", json={"variant_id": vid, "quantity": 1}, headers={**h, "X-Cart-Token": token})).status_code == 200
     assert (await client.post("/v1/public/checkout", json=CHECKOUT, headers={**h, "X-Cart-Token": token})).status_code == 201
+
+
+async def test_order_page_filters_bulk_and_export(client, seller_a, admin_token):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    _, vid, h = await shop(client, admin_token, seller_a, stock=20)
+    for name, city in [("Sita Rai", "Kathmandu"), ("Ram Thapa", "Pokhara"), ("Gita KC", "Kathmandu")]:
+        cart = (await client.post("/v1/public/cart", headers={"X-Store-Host": h["X-Store-Host"]})).json()
+        hh = {**h, "X-Cart-Token": cart["token"]}
+        await client.put("/v1/public/cart/items", json={"variant_id": vid, "quantity": 1}, headers=hh)
+        assert (await client.post("/v1/public/checkout", json={**CHECKOUT, "name": name, "city": city}, headers=hh)).status_code == 201
+    s = seller_a.h
+    get = lambda **q: client.get("/v1/store/orders/page", params=q, headers=s)  # noqa: E731
+    page = (await get()).json()
+    assert page["total"] == 3 and page["counts"]["pending"] == 3 and page["counts"]["open"] == 3
+    assert page["cities"][0] == "Kathmandu"
+    assert [o["customer_name"] for o in (await get(q="ram")).json()["items"]] == ["Ram Thapa"]
+    assert (await get(city="kathmandu")).json()["total"] == 2
+    assert [o["customer_name"] for o in (await get(sort="customer")).json()["items"]] == ["Gita KC", "Ram Thapa", "Sita Rai"]
+    first, last = page["items"][-1], page["items"][0]
+
+    r = (await client.post("/v1/store/orders/bulk-status", json={"ids": [first["id"], last["id"]], "status": "confirmed"}, headers=s)).json()
+    assert len(r["updated"]) == 2 and r["skipped"] == []
+    r = (await client.post("/v1/store/orders/bulk-status", json={"ids": [first["id"], page["items"][1]["id"]], "status": "out_for_delivery"}, headers=s)).json()
+    assert r["updated"] == [first["number"]] and r["skipped"] == [page["items"][1]["number"]]  # still pending, can't skip a step
+    f = (await get(status="confirmed")).json()
+    assert f["total"] == 1 and f["counts"]["all"] == 3  # counts ignore the status filter
+    assert (await client.get(f"/v1/store/orders/{first['id']}", headers=s)).json()["status"] == "out_for_delivery"
+
+    x = await client.get("/v1/store/orders/export", params={"city": "Kathmandu"}, headers=s)
+    assert x.status_code == 200 and x.headers["content-type"].startswith("application/vnd.openxmlformats")
+    wb = load_workbook(BytesIO(x.content))
+    assert wb.sheetnames == ["Orders", "Items"]
+    rows = [r for r in wb["Orders"].iter_rows(min_row=5, values_only=True) if isinstance(r[0], int)]
+    assert sorted(r[4] for r in rows) == ["Gita KC", "Sita Rai"]

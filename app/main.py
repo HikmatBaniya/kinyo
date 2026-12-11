@@ -17,6 +17,7 @@ app.add_middleware(
     allow_origin_regex=r"https?://([a-z0-9-]+\.)*localhost(:\d+)?",
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],  # lets the dashboard name downloaded exports
 )
 
 for r in (auth.router, stores.router, stores.admin, catalog.router, orders.router, storefront.router):
