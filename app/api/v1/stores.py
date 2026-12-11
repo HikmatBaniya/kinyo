@@ -1,18 +1,20 @@
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
 from app.core.database import get_db
 from app.core.security import hash_password
 from app.core.tenancy import bypass_rls
-from app.models import Membership, Role, StoreStatus, Tenant, User
+from app.models import Invitation, InviteStatus, Membership, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    AddMemberOut, InvitationOut, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
 from app.services import media
+from app.services import team as team_svc
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
@@ -83,20 +85,73 @@ async def list_members(ctx: StoreContext = Depends(store_context), db: AsyncSess
     return [_out(m, u) for m, u in rows]
 
 
-@router.post("/store/members", response_model=MemberOut, status_code=201)
-async def invite_member(body: MemberInvite, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+@router.post("/store/members", response_model=AddMemberOut, status_code=201)
+async def add_member(body: MemberInvite, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    """Has a Kinyo account: added straight away (and told by email). No account: invited by email."""
     if body.role == Role.owner:
         raise HTTPException(422, "A store has one owner. Add them as a manager, then transfer ownership.")
-    user = (await db.execute(select(User).where(User.email == body.email.lower()))).scalar_one_or_none()
-    if not user:
-        raise HTTPException(404, "No Kinyo account uses that email. Ask them to sign up first, then add them here.")
-    if (await db.execute(select(Membership.id).where(Membership.user_id == user.id))).first():
-        raise HTTPException(409, f"{user.full_name} is already on this team")
-    m = Membership(tenant_id=ctx.tenant.id, user_id=user.id, role=body.role)
-    db.add(m)
+    email = body.email.lower()
+    async with bypass_rls(db):  # users are platform-wide; memberships below stay tenant-scoped
+        user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user:
+        if (await db.execute(select(Membership.id).where(Membership.user_id == user.id))).first():
+            raise HTTPException(409, f"{user.full_name} is already on this team")
+        m = Membership(tenant_id=ctx.tenant.id, user_id=user.id, role=body.role)
+        db.add(m)
+        await team_svc.close_open_invite(db, email, user)
+        await db.flush()
+        await db.refresh(m)
+        sent = await team_svc.notify_added(ctx.tenant, ctx.user, user, body.role)
+        return AddMemberOut(kind="added", member=_out(m, user), email_sent=sent)
+    inv, token, sent = await team_svc.create_invitation(db, ctx.tenant, ctx.user, email, body.role)
+    return AddMemberOut(kind="invited", invitation=_inv_out(inv, ctx.user.full_name, token), email_sent=sent)
+
+
+def _inv_out(inv: Invitation, inviter: str | None, token: str | None = None) -> InvitationOut:
+    return InvitationOut(
+        id=inv.id, email=inv.email, role=inv.role, status=team_svc.display_status(inv), created_at=inv.created_at,
+        expires_at=inv.expires_at, last_sent_at=inv.last_sent_at, send_count=inv.send_count, email_error=inv.email_error,
+        invited_by_name=inviter, link=team_svc.invite_url(token) if token else None,
+    )
+
+
+@router.get("/store/invitations", response_model=list[InvitationOut])
+async def list_invitations(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Open and expired invites, plus ones declined in the last 30 days."""
+    recent = team_svc.now() - timedelta(days=30)
+    rows = (await db.execute(
+        select(Invitation)
+        .where(or_(Invitation.status == InviteStatus.pending,
+                   and_(Invitation.status == InviteStatus.declined, Invitation.responded_at > recent)))
+        .order_by(Invitation.created_at.desc())
+    )).scalars().all()
+    ids = {i.invited_by for i in rows if i.invited_by}
+    async with bypass_rls(db):
+        names = dict((await db.execute(select(User.id, User.full_name).where(User.id.in_(ids)))).all()) if ids else {}
+    return [_inv_out(i, names.get(i.invited_by)) for i in rows]
+
+
+async def _invitation(db: AsyncSession, invite_id: UUID) -> Invitation:
+    inv = (await db.execute(select(Invitation).where(Invitation.id == invite_id))).scalar_one_or_none()
+    if not inv:
+        raise HTTPException(404, "Invitation not found")
+    return inv
+
+
+@router.post("/store/invitations/{invite_id}/resend", response_model=InvitationOut)
+async def resend_invitation(invite_id: UUID, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    inv = await _invitation(db, invite_id)
+    token, _ = await team_svc.resend_invitation(db, ctx.tenant, ctx.user, inv)
+    return _inv_out(inv, ctx.user.full_name, token)
+
+
+@router.delete("/store/invitations/{invite_id}", status_code=204)
+async def revoke_invitation(invite_id: UUID, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
+    inv = await _invitation(db, invite_id)
+    if inv.status == InviteStatus.accepted:
+        raise HTTPException(422, "Already accepted. Remove them from the team instead.")
+    inv.status, inv.responded_at = InviteStatus.revoked, team_svc.now()
     await db.flush()
-    await db.refresh(m)
-    return _out(m, user)
 
 
 @router.patch("/store/members/{user_id}", response_model=MemberOut)

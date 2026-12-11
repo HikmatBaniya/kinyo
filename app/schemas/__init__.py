@@ -111,6 +111,56 @@ class MemberRoleIn(BaseModel):
     role: Role
 
 
+class InvitationOut(BaseModel):
+    id: UUID
+    email: str
+    role: Role
+    status: str  # pending | expired | accepted | declined | revoked
+    created_at: datetime
+    expires_at: datetime
+    last_sent_at: datetime | None = None
+    send_count: int = 0
+    email_error: str | None = None
+    invited_by_name: str | None = None
+    link: str | None = None  # only right after it is created or resent: the server keeps just a hash
+
+
+class AddMemberOut(BaseModel):
+    """POST /store/members: existing accounts are added at once, everyone else is invited."""
+    kind: str  # "added" | "invited"
+    member: MemberOut | None = None
+    invitation: InvitationOut | None = None
+    email_sent: bool = False
+
+
+class InvitePublicOut(BaseModel):
+    store_name: str
+    inviter_name: str | None
+    email: str
+    role: Role
+    status: str
+    expires_at: datetime
+    account_exists: bool
+
+
+class MyInviteOut(BaseModel):
+    id: UUID
+    store_name: str
+    inviter_name: str | None
+    role: Role
+    expires_at: datetime
+
+
+class InviteRegisterIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class InviteAcceptedOut(BaseModel):
+    store_id: UUID
+    access_token: str | None = None  # set when the account was created from the link
+
+
 # catalogue
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 Money = Field(ge=0, max_digits=12, decimal_places=2)

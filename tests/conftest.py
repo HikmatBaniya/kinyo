@@ -26,6 +26,19 @@ async def cleanup():
     await engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def outbox(monkeypatch):
+    """Tests never send real email: messages land here instead."""
+    sent = []
+
+    async def fake_send(to, subject, html_body, text_body):
+        sent.append({"to": to, "subject": subject, "text": text_body})
+        return True, None
+
+    monkeypatch.setattr("app.services.email.send", fake_send)
+    return sent
+
+
 @pytest_asyncio.fixture
 async def client():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:

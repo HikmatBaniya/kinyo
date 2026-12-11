@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     # Public URL of /v1/auth/google/callback, registered in Google Cloud. Empty = derived from the request.
     auth_google_redirect_uri: str = ""
 
+    # Email (Resend). Without a key, emails are logged instead of sent (local development).
+    resend_api_key: str = ""
+    email_from: str = "Kinyo <noreply@nishanneupane.com.np>"  # resend.dev only delivers to your own address: verify a domain
+    # Dashboard address used in email links, e.g. http://app.localhost:3000 or https://kinyo.example/app
+    dashboard_url: str = "http://app.localhost:3000"
+    invite_days: int = 7
+
     @property
     def google_enabled(self) -> bool:
         return bool(self.auth_google_id and self.auth_google_secret)

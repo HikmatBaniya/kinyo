@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.v1 import auth, catalog, customers, orders, storefront, stores
+from app.api.v1 import auth, catalog, customers, invitations, orders, storefront, stores
 from app.core.config import get_settings
 from app.services.media import media_root
 
@@ -20,7 +20,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],  # lets the dashboard name downloaded exports
 )
 
-for r in (auth.router, stores.router, stores.admin, catalog.router, customers.router, orders.router, storefront.router):
+for r in (auth.router, invitations.router, stores.router, stores.admin, catalog.router, customers.router, orders.router, storefront.router):
     app.include_router(r, prefix="/v1")
 
 
