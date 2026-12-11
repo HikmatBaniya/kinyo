@@ -128,6 +128,13 @@ async def test_tracking_and_analytics(client, seller_a, seller_b, admin_token):
     assert a["avg_order"] == 3100.0 and a["top_products"][0]["units"] == 2 and a["top_cities"][0]["city"] == "Kathmandu"
     assert len(a["series"]) == 30 and a["series"][-1]["orders"] == 1 and a["status"] == {"pending": 1}
     assert a["top_pages"][0]["path"] == "/products/blue-kurta"
+    assert a["funnel"] == {"visitors": 2, "product_viewers": 1, "orders": 1} and a["customers"] == {"new": 1, "returning": 0}
+    assert a["units"] == 2 and a["to_collect"] == 3100.0 and sum(c["orders"] for c in a["heatmap"]) == 1
+    assert len(a["series_prev"]) == 30 and a["previous"]["orders"] == 0 and a["delta"]["sales"] is None
+    r = (await client.get("/v1/store/analytics", params={"date_from": "2026-01-01", "date_to": "2026-01-10"}, headers=seller_a.h)).json()
+    assert (r["from"], r["to"], r["days"], len(r["series"]), r["orders"]) == ("2026-01-01", "2026-01-10", 10, 10, 0)
+    x = await client.get("/v1/store/analytics/export?days=7", headers=seller_a.h)
+    assert x.status_code == 200 and x.content[:2] == b"PK"
     # another store sees none of it
     b = (await client.get("/v1/store/analytics?days=30", headers=seller_b.h)).json()
     assert b["orders"] == 0 and b["visitors"] == 0 and b["top_products"] == []

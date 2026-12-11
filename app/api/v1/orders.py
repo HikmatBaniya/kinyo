@@ -134,7 +134,22 @@ async def overview(ctx: StoreContext = Depends(store_context), db: AsyncSession 
 
 @router.get("/analytics")
 async def store_analytics(
-    days: int = Query(30, ge=7, le=365),
+    days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
     ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
 ):
-    return await analytics.build(db, days)
+    """`days` back from today, or an explicit date range (Nepal calendar days, at most a year)."""
+    if date_from and date_to and (date_to - date_from).days > 366:
+        raise HTTPException(422, "Pick a range of a year or less")
+    return await analytics.build(db, days, date_from, date_to)
+
+
+@router.get("/analytics/export")
+async def export_analytics(
+    days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
+    ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+):
+    a = await analytics.build(db, days, date_from, date_to)
+    name = ctx.tenant.name
+    fname = f"{name}-analytics-{a['from']}-to-{a['to']}.xlsx"
+    return Response(analytics.workbook(a, name), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"analytics.xlsx\"; filename*=UTF-8''{quote(fname)}"})
