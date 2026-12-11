@@ -62,6 +62,16 @@ class MyStoreOut(StoreOut):
     role: Role
 
 
+class FilterSettings(BaseModel):
+    """Which shopping filters the storefront shows. Off unless the owner turns them on."""
+    enabled: bool = False
+    category: bool = True
+    price: bool = True
+    stock: bool = True
+    sale: bool = True
+    sort: bool = True
+
+
 class Theme(BaseModel):
     template: str = "market"
     primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
@@ -71,6 +81,7 @@ class Theme(BaseModel):
     banner_title: str = Field("", max_length=80)
     banner_subtitle: str = Field("", max_length=160)
     banner_cta: str = Field("", max_length=30)
+    filters: FilterSettings = FilterSettings()
 
     @field_validator("template")
     @classmethod
@@ -86,6 +97,22 @@ class StoreSettings(BaseModel):
     shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     theme: Theme | None = None
+
+
+class FacetCollection(BaseModel):
+    slug: str
+    title: str
+    count: int
+
+
+class FacetsOut(BaseModel):
+    total: int  # products matching the current filters
+    total_all: int
+    collections: list[FacetCollection]
+    price_min: Decimal | None
+    price_max: Decimal | None
+    on_sale_count: int
+    in_stock_count: int
 
 
 class StoreDeleteIn(BaseModel):

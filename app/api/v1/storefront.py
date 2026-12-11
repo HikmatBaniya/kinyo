@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.tenancy import bypass_rls
 from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
-from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, CollectionOut, OrderOut, ProductOut, PublicStore
+from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, CollectionOut, FacetsOut, OrderOut, ProductOut, PublicStore
 from app.services import catalog as catalog_svc
 from app.services import commerce
 from app.services import tenants as tenant_svc
@@ -30,19 +31,29 @@ async def store(t: Tenant = Depends(storefront_tenant)):
     return t
 
 
+class Filters:
+    """Shared by /products and /facets so the count always matches the list."""
+    def __init__(
+        self, q: str | None = None, collection: str | None = None,
+        min_price: Decimal | None = Query(None, ge=0), max_price: Decimal | None = Query(None, ge=0),
+        in_stock: bool = False, on_sale: bool = False,
+    ):
+        self.stmt = catalog_svc.storefront_query(q, collection, min_price, max_price, in_stock, on_sale)
+
+
 @router.get("/products", response_model=list[ProductOut])
 async def products(
-    q: str | None = None, collection: str | None = None, limit: int = Query(24, le=100), offset: int = 0,
+    f: Filters = Depends(), sort: str = Query("featured", pattern="^(featured|newest|price_asc|price_desc)$"),
+    limit: int = Query(24, le=100), offset: int = 0,
     t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(Product).where(Product.status == ProductStatus.published)
-    clause = catalog_svc.search_clause(q)
-    if clause is not None:
-        stmt = stmt.where(clause)
-    if collection:
-        stmt = stmt.where(Product.collections.any(Collection.slug == collection))
-    stmt = stmt.order_by(Product.featured.desc(), Product.created_at.desc()).limit(limit).offset(offset)  # featured first
+    stmt = catalog_svc.apply_sort(f.stmt, sort).limit(limit).offset(offset)
     return [ProductOut.from_product(p, private=False) for p in (await db.execute(stmt)).scalars().all()]
+
+
+@router.get("/facets", response_model=FacetsOut)
+async def facets(f: Filters = Depends(), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    return await catalog_svc.storefront_facets(db, f.stmt)
 
 
 @router.get("/products/{slug}", response_model=ProductOut)

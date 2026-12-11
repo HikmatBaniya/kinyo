@@ -55,6 +55,8 @@ async def get_store(ctx: StoreContext = Depends(store_context)):
 @router.patch("/store/settings", response_model=StoreOut)
 async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER)):
     data = body.model_dump(exclude_unset=True)
+    if body.theme is not None:
+        data["theme"] = body.theme.model_dump()  # save the whole theme, defaults included
     if data.get("logo_url"):
         media.check_own_media(ctx.tenant.id, [data["logo_url"]])
     if data.get("theme") and data["theme"].get("banner_url"):
