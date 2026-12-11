@@ -5,7 +5,7 @@ from uuid import UUID
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
 from app.models import OrderStatus, PaymentStatus, ProductStatus, Role, StoreStatus
 
@@ -74,8 +74,32 @@ class FilterSettings(BaseModel):
     sort: bool = True
 
 
+# Storefront design system. Keep in step with kinyo-frontend/src/lib/design.ts.
+class DesignTokens(BaseModel):
+    headingFont: Literal["display", "serif"] | None = None
+    page: str | None = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+    radius: int | None = Field(None, ge=0, le=32)
+    frame: Literal["soft", "sharp", "outlined"] | None = None
+    controls: Literal["pill", "boxed"] | None = None
+    announce: Literal["brand", "dark"] | None = None
+
+
+class DesignSections(BaseModel):
+    header: Literal["classic", "centered", "bar"] | None = None
+    intro: Literal["title", "featured", "block"] | None = None
+    card: Literal["standard", "editorial", "bold"] | None = None
+    grid: Literal["comfortable", "airy", "dense"] | None = None
+
+
+class DesignOverrides(BaseModel):
+    """Owner's changes on top of their template. Only values they changed are kept."""
+    tokens: DesignTokens = DesignTokens()
+    sections: DesignSections = DesignSections()
+
+
 class Theme(BaseModel):
     template: str = "market"
+    design: DesignOverrides = DesignOverrides()
     primary: str = Field("#14183a", pattern=r"^#[0-9a-fA-F]{6}$")
     tagline: str = Field("", max_length=120)
     header: Literal["both", "logo", "name"] = "both"  # what the store header shows
@@ -92,6 +116,11 @@ class Theme(BaseModel):
         if v not in TEMPLATES:
             raise ValueError("Unknown template")
         return v
+
+    @field_serializer("design")
+    def _design(self, d: DesignOverrides):
+        # Store only what the owner changed, so template updates reach everything else.
+        return {k: v for k, v in d.model_dump(exclude_none=True).items() if v}
 
 
 class StoreSettings(BaseModel):

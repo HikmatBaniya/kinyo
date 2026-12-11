@@ -176,3 +176,15 @@ async def test_header_display_choice(client, seller_a):
     r = await client.patch("/v1/store/settings", json={"theme": {**base, "header": "logo"}}, headers=seller_a.h)
     assert r.status_code == 200 and r.json()["theme"]["header"] == "logo"
     assert (await client.patch("/v1/store/settings", json={"theme": {**base, "header": "banner"}}, headers=seller_a.h)).status_code == 422
+
+
+async def test_design_overrides_store_only_changes(client, seller_a):
+    base = {"template": "boutique", "primary": "#14183a", "tagline": ""}
+    r = await client.patch("/v1/store/settings", json={"theme": base}, headers=seller_a.h)
+    assert r.json()["theme"]["design"] == {}  # nothing changed: follow the template fully
+    r = await client.patch("/v1/store/settings", json={"theme": {**base, "design": {"tokens": {"radius": 8}, "sections": {"card": "bold"}}}}, headers=seller_a.h)
+    assert r.status_code == 200
+    assert r.json()["theme"]["design"] == {"tokens": {"radius": 8}, "sections": {"card": "bold"}}
+    for bad in ({"sections": {"card": "fancy"}}, {"tokens": {"radius": 99}}, {"tokens": {"page": "red"}}):
+        assert (await client.patch("/v1/store/settings", json={"theme": {**base, "design": bad}}, headers=seller_a.h)).status_code == 422
+    assert (await client.patch("/v1/store/settings", json={"theme": {**base, "template": "nope"}}, headers=seller_a.h)).status_code == 422
