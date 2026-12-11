@@ -104,6 +104,11 @@ class MemberOut(BaseModel):
     email: EmailStr
     full_name: str
     role: Role
+    joined_at: datetime | None = None
+
+
+class MemberRoleIn(BaseModel):
+    role: Role
 
 
 # catalogue
