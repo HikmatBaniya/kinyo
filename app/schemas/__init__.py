@@ -155,6 +155,11 @@ class Theme(BaseModel):
     banner_title: str = Field("", max_length=80)
     banner_subtitle: str = Field("", max_length=160)
     banner_cta: str = Field("", max_length=30)
+    # How the banner sits on the page: a rounded card, edge to edge, image beside text, or text under the image
+    banner_layout: Literal["card", "full", "split", "below"] = "card"
+    banner_height: Literal["short", "medium", "tall"] = "medium"
+    banner_align: Literal["left", "center"] = "left"
+    banner_shade: Literal["dark", "light", "none"] = "dark"  # tint over the photo so text stays readable
     filters: FilterSettings = FilterSettings()
 
     @field_validator("template")

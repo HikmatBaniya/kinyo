@@ -156,6 +156,11 @@ async def test_banner_and_delete_store(client, seller_a, seller_b):
              "banner_title": "Winter sale", "banner_subtitle": "Up to 30% off", "banner_cta": "Shop now"}
     r = await client.patch("/v1/store/settings", json={"theme": theme}, headers=h)
     assert r.status_code == 200 and r.json()["theme"]["banner_title"] == "Winter sale"
+    assert r.json()["theme"]["banner_layout"] == "card"  # older themes get the original look
+    styled = {**theme, "banner_layout": "full", "banner_height": "tall", "banner_align": "center", "banner_shade": "none"}
+    r = await client.patch("/v1/store/settings", json={"theme": styled}, headers=h)
+    assert r.status_code == 200 and r.json()["theme"]["banner_layout"] == "full" and r.json()["theme"]["banner_shade"] == "none"
+    assert (await client.patch("/v1/store/settings", json={"theme": {**theme, "banner_layout": "huge"}}, headers=h)).status_code == 422
     # another store's upload can't be used as a banner
     bad = {**theme, "banner_url": f"/media/{seller_b.store['id']}/x.webp"}
     assert (await client.patch("/v1/store/settings", json={"theme": bad}, headers=h)).status_code == 422
