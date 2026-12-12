@@ -36,3 +36,37 @@ def decode_access_token(token: str) -> tuple[UUID, int] | None:
         return UUID(data["sub"]), int(data.get("v", 0))
     except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         return None
+
+
+# ---- password reset links ----
+RESET_MINUTES = 30
+
+
+def _reset_fingerprint(password_hash: str | None, version: int) -> str:
+    """Changes as soon as the password or token version changes, so a reset link works once."""
+    import hashlib
+    return hashlib.sha256(f"{password_hash or '-'}:{version}".encode()).hexdigest()[:24]
+
+
+def create_reset_token(user_id: UUID, password_hash: str | None, version: int) -> str:
+    s = get_settings()
+    exp = datetime.now(timezone.utc) + timedelta(minutes=RESET_MINUTES)
+    claims = {"sub": str(user_id), "purpose": "reset", "fp": _reset_fingerprint(password_hash, version), "exp": exp}
+    return jwt.encode(claims, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def read_reset_token(token: str) -> tuple[UUID, str] | None:
+    """(user id, fingerprint) for a valid, unexpired reset link; None otherwise."""
+    s = get_settings()
+    try:
+        data = jwt.decode(token, s.jwt_secret, algorithms=[s.jwt_algorithm])
+        if data.get("purpose") != "reset":
+            return None
+        return UUID(data["sub"]), str(data["fp"])
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        return None
+
+
+def reset_token_matches(fp: str, password_hash: str | None, version: int) -> bool:
+    import hmac
+    return hmac.compare_digest(fp, _reset_fingerprint(password_hash, version))

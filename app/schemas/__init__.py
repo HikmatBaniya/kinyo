@@ -53,6 +53,19 @@ class PasswordChangeIn(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(max_length=2000)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ResetCheckOut(BaseModel):
+    email: str  # partly hidden, e.g. ni***@gmail.com
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"

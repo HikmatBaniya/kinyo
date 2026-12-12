@@ -10,13 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import current_user
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import (
+    RESET_MINUTES, create_access_token, create_reset_token, hash_password, read_reset_token, reset_token_matches, verify_password,
+)
 from app.models import User
-from app.schemas import LoginIn, PasswordChangeIn, ProfileIn, RegisterIn, TokenOut, UserOut
+from app.schemas import (
+    ForgotPasswordIn, LoginIn, PasswordChangeIn, ProfileIn, RegisterIn, ResetCheckOut, ResetPasswordIn, TokenOut, UserOut,
+)
 from app.services import google_auth
 from app.services.google_auth import GoogleAuthError
 from app.services import platform
 from app.services import media
+from app.services import email as mail
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -43,6 +48,70 @@ async def login(body: LoginIn, db: AsyncSession = Depends(get_db)):
         )
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
+    return TokenOut(access_token=create_access_token(user.id, user.token_version), user=UserOut.of(user))
+
+
+# ---------------- forgot / reset password ----------------
+_last_reset_mail: dict[str, float] = {}
+RESET_COOLDOWN_S = 60
+
+
+def _mask(email: str) -> str:
+    local, _, domain = email.partition("@")
+    return f"{local[:2]}{'*' * max(3, len(local) - 2)}@{domain}"
+
+
+def _check_password_rules(pw: str, user: User) -> None:
+    if pw.strip() != pw or pw.lower() in (user.email.lower(), user.full_name.lower()):
+        raise HTTPException(422, "Choose a stronger password: no spaces at the ends, and not your email or name")
+
+
+@router.post("/password/forgot", status_code=202)
+async def forgot_password(body: ForgotPasswordIn, db: AsyncSession = Depends(get_db)):
+    """Emails a one-time reset link. The answer is the same whether or not the address has an
+    account, so this can't be used to find out who is registered."""
+    import time
+    email = body.email.lower()
+    done = {"message": "If an account uses that email, we've sent a link to reset the password."}
+    now = time.monotonic()
+    if now - _last_reset_mail.get(email, -1e9) < RESET_COOLDOWN_S:
+        return done  # one email a minute per address
+    _last_reset_mail[email] = now
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if not user or not user.is_active:
+        return done
+    token = create_reset_token(user.id, user.password_hash, user.token_version)
+    url = f"{get_settings().dashboard_url.rstrip('/')}/reset-password?{urlencode({'token': token})}"
+    subject, h, t = mail.password_reset(user.full_name, url, RESET_MINUTES)
+    await mail.send(user.email, subject, h, t)
+    return done
+
+
+async def _user_for_reset(token: str, db: AsyncSession) -> User:
+    bad = HTTPException(400, "This reset link has expired or was already used. Ask for a new one.")
+    claims = read_reset_token(token)
+    if not claims:
+        raise bad
+    user = await db.get(User, claims[0])
+    if not user or not user.is_active or not reset_token_matches(claims[1], user.password_hash, user.token_version):
+        raise bad
+    return user
+
+
+@router.get("/password/reset", response_model=ResetCheckOut)
+async def check_reset_link(token: str = Query(max_length=2000), db: AsyncSession = Depends(get_db)):
+    user = await _user_for_reset(token, db)
+    return ResetCheckOut(email=_mask(user.email))
+
+
+@router.post("/password/reset", response_model=TokenOut)
+async def reset_password(body: ResetPasswordIn, db: AsyncSession = Depends(get_db)):
+    """Sets the new password, signs out every session and signs this browser in."""
+    user = await _user_for_reset(body.token, db)
+    _check_password_rules(body.new_password, user)
+    user.password_hash = hash_password(body.new_password)
+    user.token_version += 1
+    user.password_changed_at = datetime.now(timezone.utc)
     return TokenOut(access_token=create_access_token(user.id, user.token_version), user=UserOut.of(user))
 
 
