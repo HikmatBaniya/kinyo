@@ -119,3 +119,32 @@ async def test_content_sections_and_blocks(client, seller_a, seller_b):
     # content sections can't go in the layout
     r = await client.put("/v1/store/pages/layout", json={"doc": {"sections": [{"id": "m", "type": "main"}, {"id": "f", "type": "faq"}]}, "base_version": 0}, headers=h)
     assert r.status_code == 422
+
+
+async def test_site_styles_draft_and_publish(client, seller_a, admin_token):
+    await activate(client, admin_token, seller_a)
+    h, pub = seller_a.h, {"X-Store-Slug": seller_a.store["slug"]}
+    before = (await client.get("/v1/public/store", headers=pub)).json()["theme"]
+    layout = (await client.get("/v1/store/pages/layout", headers=h)).json()
+    doc = {**layout["draft"], "styles": {"primary": "#0f766e", "tokens": {"headingFont": "serif", "radius": 4, "button": "pill"}}}
+    r = await client.put("/v1/store/pages/layout", json={"doc": doc, "base_version": layout["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    # customers still see the old look until publish
+    assert (await client.get("/v1/public/store", headers=pub)).json()["theme"] == before
+    # the editor's preview sees the draft styles
+    tok = (await client.post("/v1/store/pages/preview-token", headers=h)).json()["token"]
+    t = (await client.get("/v1/public/store", headers={**pub, "X-Page-Draft": tok})).json()["theme"]
+    assert t["primary"] == "#0f766e" and t["design"]["tokens"]["headingFont"] == "serif" and t["design"]["tokens"]["radius"] == 4
+    assert (await client.post("/v1/store/pages/layout/publish", json={"base_version": r.json()["version"]}, headers=h)).status_code == 200
+    t = (await client.get("/v1/public/store", headers=pub)).json()["theme"]
+    assert t["primary"] == "#0f766e" and t["design"]["tokens"]["button"] == "pill"
+    assert {k: v for k, v in t.items() if k not in ("primary", "design")} == {k: v for k, v in before.items() if k not in ("primary", "design")}  # the rest still from the theme
+
+    bad = [{"primary": "red"}, {"tokens": {"radius": 99}}, {"tokens": {"headingFont": "comic"}}, {"tokens": {"script": "x"}}]
+    v = r.json()["version"]
+    for st in bad:
+        assert (await client.put("/v1/store/pages/layout", json={"doc": {**doc, "styles": st}, "base_version": v}, headers=h)).status_code == 422, st
+    # styles only on the layout page
+    home = (await client.get("/v1/store/pages/home", headers=h)).json()
+    r = await client.put("/v1/store/pages/home", json={"doc": {**home["draft"], "styles": {"primary": "#000000"}}, "base_version": home["version"]}, headers=h)
+    assert r.status_code == 422

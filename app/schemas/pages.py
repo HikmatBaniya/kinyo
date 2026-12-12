@@ -276,14 +276,45 @@ KINDS: dict[str, dict] = {
 PageKind = Literal["layout", "home"]
 
 
+Font = Literal["display", "sans", "serif", "elegant", "classic", "grotesk", "rounded", "condensed", "mono"]
+
+
+class StyleTokens(BaseModel):
+    """Site-wide look set in the site editor. Empty values follow Brand and theme (same names as DesignTokens)."""
+    model_config = ConfigDict(extra="forbid")
+    headingFont: Font | None = None
+    bodyFont: Font | None = None
+    scheme: Literal["light", "dark"] | None = None
+    page: Hex | None = None
+    accent: Hex | None = None
+    radius: int | None = Field(None, ge=0, le=32)
+    frame: Literal["soft", "sharp", "outlined"] | None = None
+    controls: Literal["pill", "boxed"] | None = None
+    announce: Literal["brand", "dark"] | None = None
+    image: Literal["portrait", "tall", "square", "landscape"] | None = None
+    button: Literal["rounded", "pill", "square"] | None = None
+
+
+class PageStyles(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    primary: Hex | None = None  # brand colour
+    tokens: StyleTokens = StyleTokens()
+
+    def is_empty(self) -> bool:
+        return self.primary is None and not self.tokens.model_dump(exclude_none=True)
+
+
 class PageDoc(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = DOC_VERSION
     sections: list[Section] = Field(default_factory=list, max_length=MAX_SECTIONS)
+    styles: PageStyles | None = None  # layout page only: the whole site's look
 
     def check_for(self, kind: str) -> "PageDoc":
         """Rules that depend on the page kind. Raises ValueError with a message for the seller."""
         rules = KINDS[kind]
+        if self.styles is not None and kind != "layout":
+            raise ValueError("Site styles belong to the layout page")
         ids = [s.id for s in self.sections]
         if len(ids) != len(set(ids)):
             raise ValueError("Two sections have the same id")

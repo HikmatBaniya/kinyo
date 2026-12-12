@@ -104,3 +104,19 @@ def media_urls(doc: PageDoc) -> list[str]:
         urls.append(getattr(s.settings, "image_url", None))
         urls += [getattr(b.settings, "image_url", None) for b in getattr(s, "blocks", [])]
     return [u for u in urls if u]
+
+
+def styled_theme(theme: dict, doc: PageDoc) -> dict:
+    """The store's theme with the site editor's styles applied on top: what the storefront draws with."""
+    st = doc.styles
+    if not st or st.is_empty():
+        return theme
+    out = dict(theme)
+    if st.primary:
+        out["primary"] = st.primary
+    tokens = st.tokens.model_dump(exclude_none=True)
+    if tokens:
+        design = dict(out.get("design") or {})
+        design["tokens"] = {**(design.get("tokens") or {}), **tokens}
+        out["design"] = design
+    return out

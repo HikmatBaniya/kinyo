@@ -8,11 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import storefront_tenant
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.security import read_preview_token
 from app.core.tenancy import bypass_rls
 from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
 from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore
 from app.services import catalog as catalog_svc
 from app.services import commerce
+from app.services import pages as pages_svc
 from app.services import tenants as tenant_svc
 
 router = APIRouter(prefix="/public", tags=["storefront"])
@@ -27,8 +29,15 @@ async def resolve(host: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/store", response_model=PublicStore)
-async def store(t: Tenant = Depends(storefront_tenant)):
-    return t
+async def store(
+    t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db), x_page_draft: str | None = Header(None),
+):
+    """The store with its site styles applied (the editor's draft styles with a valid preview token for this store)."""
+    draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
+    doc = await (pages_svc.draft_doc if draft else pages_svc.published_doc)(db, t.id, "layout")
+    out = PublicStore.model_validate(t)
+    out.theme = pages_svc.styled_theme(out.theme or {}, doc)
+    return out
 
 
 class Filters:
