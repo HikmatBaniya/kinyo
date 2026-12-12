@@ -35,3 +35,13 @@ class PageRevision(IdMixin, TenantOwned, Base):
     doc: Mapped[dict] = mapped_column(JSONB)
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SavedSection(IdMixin, TimestampMixin, TenantOwned, Base):
+    """A section a seller built and kept to reuse on other pages (the editor's library)."""
+
+    __tablename__ = "kinyo_saved_sections"
+
+    name: Mapped[str] = mapped_column(String(80))
+    type: Mapped[str] = mapped_column(String(24))
+    data: Mapped[dict] = mapped_column(JSONB)  # the section as the editor holds it: settings and blocks

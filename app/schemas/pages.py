@@ -434,3 +434,46 @@ class PageSaveIn(BaseModel):
 
 class PagePublishIn(BaseModel):
     base_version: int = Field(ge=1)
+
+
+# ---------- saved sections (the seller's library) and page import / export ----------
+MAX_SAVED_SECTIONS = 50
+# Sections that make sense on their own on another page. The page itself (products, product details, page
+# content) and the header and footer are part of the page's structure, so they stay out of the library.
+SAVEABLE_TYPES = CONTENT_TYPES | {"banner", "announcement", "related", "collection_header"}
+Name = Annotated[str, Field(min_length=1, max_length=80)]
+
+
+class SavedSectionIn(BaseModel):
+    name: Name
+    section: Section
+
+
+class SavedSectionRename(BaseModel):
+    name: Name
+
+
+class SavedSectionOut(BaseModel):
+    id: str
+    name: str
+    type: str
+    section: Section
+    created_at: str
+
+
+EXPORT_FORMAT = "kinyo-pages"
+
+
+class PagesBundle(BaseModel):
+    """What the Export button writes and the Import button reads: drafts of the chosen pages, and the library."""
+    model_config = ConfigDict(extra="ignore")
+    format: str
+    version: int = 1
+    pages: dict[str, dict] = Field(default_factory=dict, max_length=MAX_CUSTOM_PAGES + len(FIXED_KINDS))
+    saved_sections: list[dict] = Field(default_factory=list, max_length=MAX_SAVED_SECTIONS)
+
+
+class PagesImportIn(BaseModel):
+    bundle: PagesBundle
+    kinds: list[str] | None = None  # None: every page in the file
+    dry_run: bool = False  # check and report only, change nothing
