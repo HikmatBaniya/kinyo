@@ -8,7 +8,9 @@ from app.api.deps import StoreContext, require_roles, store_context, storefront_
 from app.core.database import get_db
 from app.core.security import PREVIEW_MINUTES, create_preview_token, read_preview_token
 from app.models import Role, Tenant
-from app.schemas.pages import CUSTOM_KIND, KIND_PATTERN, PageDoc, PageOut, PagePublishIn, PageSaveIn
+from app.schemas.pages import (
+    CUSTOM_KIND, KIND_PATTERN, PageDoc, PageOut, PagePublishIn, PageSaveIn, PagesImportIn, SavedSectionIn, SavedSectionOut, SavedSectionRename,
+)
 from app.services import media, plans
 from app.services import pages as svc
 
@@ -33,6 +35,47 @@ async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
 async def list_pages(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """The pages the seller added. (Home, product, category and the layout always exist.)"""
     return await svc.custom_pages(db, ctx.tenant.id)
+
+
+@router.get("/store/pages/export")
+async def export_pages(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Every page draft and the saved sections as one file, to keep as a backup or use in another store."""
+    return await svc.export_bundle(db, ctx.tenant.id, ctx.tenant.name)
+
+
+@router.post("/store/pages/import")
+async def import_pages(body: PagesImportIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    """Loads an exported file into the drafts (nothing goes live). `dry_run` only reports what would happen."""
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    return await svc.import_bundle(db, ctx.tenant.id, ctx.user.id, body.bundle, body.kinds, body.dry_run)
+
+
+@router.get("/store/saved-sections", response_model=list[SavedSectionOut])
+async def saved_sections(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    return await svc.list_saved(db, ctx.tenant.id)
+
+
+@router.post("/store/saved-sections", response_model=SavedSectionOut, status_code=201)
+async def save_section(body: SavedSectionIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    media.check_own_media(ctx.tenant.id, svc.media_urls(PageDoc(sections=[body.section])))
+    return svc.saved_out(await svc.add_saved(db, ctx.tenant.id, body.name, body.section))
+
+
+@router.patch("/store/saved-sections/{saved_id}", response_model=SavedSectionOut)
+async def rename_saved(saved_id: UUID, body: SavedSectionRename, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    row = await svc.get_saved(db, ctx.tenant.id, saved_id)
+    row.name = body.name.strip()
+    await db.flush()
+    await db.refresh(row)
+    return svc.saved_out(row)
+
+
+@router.delete("/store/saved-sections/{saved_id}", status_code=204)
+async def delete_saved(saved_id: UUID, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    await db.delete(await svc.get_saved(db, ctx.tenant.id, saved_id))
 
 
 @router.get("/store/pages/history")

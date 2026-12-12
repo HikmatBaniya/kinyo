@@ -276,8 +276,10 @@ def on_sale_clause():
     )
 
 
-def storefront_query(q=None, collection=None, min_price=None, max_price=None, in_stock=False, on_sale=False) -> Select:
+def storefront_query(q=None, collection=None, min_price=None, max_price=None, in_stock=False, on_sale=False, slugs=None) -> Select:
     stmt = select(Product).where(Product.status == ProductStatus.published)
+    if slugs is not None:
+        stmt = stmt.where(Product.slug.in_(slugs))
     clause = search_clause(q)
     if clause is not None:
         stmt = stmt.where(clause)

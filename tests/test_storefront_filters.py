@@ -49,3 +49,16 @@ async def test_filters_sort_and_facets(client, seller_a, seller_b, admin_token):
     filt = r.json()["theme"]["filters"]
     assert filt["enabled"] is True and filt["stock"] is False and filt["price"] is True
     assert (await client.get("/v1/public/store", headers=host)).json()["theme"]["filters"]["enabled"] is True
+
+
+async def test_wishlist_slugs_filter(client, seller_a, seller_b, admin_token):
+    """The wishlist page asks for its saved products by slug; drafts, other stores and junk never come back."""
+    await activate(client, admin_token, seller_a)
+    h = seller_a.h
+    for body in [_p("Pashmina", 5000, "W1"), _p("Wool cap", 1200, "W2"), {**_p("Hidden", 10, "W3"), "status": "draft"}]:
+        assert (await client.post("/v1/store/products", json=body, headers=h)).status_code == 201
+    host = {"X-Store-Host": f"{seller_a.store['slug']}.localhost"}
+    get = lambda s: client.get("/v1/public/products", params={"slugs": s}, headers=host)  # noqa: E731
+    assert [p["slug"] for p in (await get("pashmina,hidden,nope")).json()] == ["pashmina"]
+    assert {p["slug"] for p in (await get("pashmina,wool-cap")).json()} == {"pashmina", "wool-cap"}
+    assert (await get("")).json() == []  # an empty wishlist is an empty list, not the whole catalogue
