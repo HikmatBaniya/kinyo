@@ -15,6 +15,7 @@ from app.schemas import (
     BulkAction, CollectionIn, CollectionOut, ProductCreate, ProductOut, ProductPage, ProductUpdate, StockUpdate,
     VariantIn, VariantOut,
 )
+from app.services import plans
 from app.services import catalog as svc
 from app.services import media
 
@@ -77,6 +78,10 @@ async def product_page(
 @router.post("/products/bulk")
 async def bulk_products(body: BulkAction, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
     products = (await db.execute(select(Product).where(Product.id.in_(body.ids)))).scalars().all()
+    if body.action in ("publish", "draft"):  # bringing archived products back counts against the plan
+        restoring = sum(1 for p in products if p.status == ProductStatus.archived)
+        if restoring:
+            await plans.ensure_room(db, ctx.tenant, "products", restoring)
     skipped = 0
     for p in products:
         if body.action == "delete":
@@ -99,6 +104,8 @@ def _reserved(p: Product) -> int:
 @router.post("/products", response_model=ProductOut, status_code=201)
 async def create_product(body: ProductCreate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
     media.check_own_media(ctx.tenant.id, body.images)
+    if body.status != ProductStatus.archived:
+        await plans.ensure_room(db, ctx.tenant, "products")
     return ProductOut.from_product(await svc.create_product(db, body))
 
 
@@ -112,6 +119,8 @@ async def update_product(
     pid: UUID, body: ProductUpdate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)
 ):
     p = await _product(db, pid)
+    if p.status == ProductStatus.archived and body.status not in (None, ProductStatus.archived):
+        await plans.ensure_room(db, ctx.tenant, "products")
     if body.images is not None:
         media.check_own_media(ctx.tenant.id, body.images)
     p = await svc.update_product(db, p, body)
@@ -175,7 +184,7 @@ async def list_collections(ctx: StoreContext = Depends(store_context), db: Async
 
 
 @router.post("/collections", response_model=CollectionOut, status_code=201)
-async def create_collection(body: CollectionIn, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
+async def create_collection(body: CollectionIn, ctx: StoreContext = Depends(MANAGE), _: StoreContext = Depends(plans.require_feature("collections")), db: AsyncSession = Depends(get_db)):
     c = Collection(title=body.title, slug=body.slug or await svc.unique_slug(db, Collection, body.title))
     db.add(c)
     try:

@@ -89,6 +89,10 @@ async def store_table(db: AsyncSession) -> list[dict]:
         .join(User, User.id == Membership.user_id).where(Membership.role == Role.owner)
         .distinct(Membership.tenant_id).order_by(Membership.tenant_id, Membership.created_at).subquery()
     )
+    from app.models import Plan
+    from app.services.plans import default_plan
+    default = await default_plan(db)
+    plan_names = dict((await db.execute(select(Plan.id, Plan.name))).all())
     rows = (await db.execute(
         select(Tenant, owner.c.name, owner.c.email, team.c.n, products.c.all, products.c.live,
                orders.c.n, orders.c.amt, orders.c.amt30, orders.c.last)
@@ -101,6 +105,8 @@ async def store_table(db: AsyncSession) -> list[dict]:
         "created_at": t.created_at.isoformat(), "owner_name": on, "owner_email": oe, "members": m or 0,
         "products": pa or 0, "products_live": pl or 0, "orders": n or 0, "sales": float(amt or 0),
         "sales_30d": float(a30 or 0), "last_order_at": last.isoformat() if last else None,
+        "plan": plan_names.get(t.plan_id, default.name) if t.plan_id else default.name,
+        "plan_expires_at": t.plan_expires_at.isoformat() if t.plan_expires_at else None,
     } for t, on, oe, m, pa, pl, n, amt, a30, last in rows]
 
 

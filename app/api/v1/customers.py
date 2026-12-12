@@ -11,6 +11,7 @@ from app.api.deps import StoreContext, require_roles, store_context
 from app.core.database import get_db
 from app.models import Role
 from app.schemas import OrderOut
+from app.services import plans
 from app.services import customers as svc
 
 router = APIRouter(prefix="/store/customers", tags=["customers"])
@@ -74,6 +75,7 @@ async def list_customers(
 async def export_customers(
     f: CustomerFilters = Depends(),
     ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+    _: StoreContext = Depends(plans.require_feature("exports")),
 ):
     data = await svc.page(db, offset=0, limit=20000, **f.model_dump())
     parts = [f"{k.replace('_', ' ')}: {v}" for k, v in f.model_dump(exclude={"sort"}, exclude_none=True).items()]

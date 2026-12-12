@@ -491,3 +491,34 @@ class StatusIn(BaseModel):
 class TrackIn(BaseModel):
     visitor: str = Field(min_length=8, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
     path: str = Field(min_length=1, max_length=300, pattern=r"^/[^\s?#]*$")
+
+
+class PlanIn(BaseModel):
+    """Create or edit a plan. Limits: a number, or null for unlimited. Features: name → on/off."""
+    code: str = Field(..., pattern=r"^[a-z0-9-]{2,40}$")
+    name: str = Field(..., min_length=2, max_length=80)
+    description: str = Field("", max_length=300)
+    price_monthly: Decimal = Field(Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    limits: dict[str, int | None] = {}
+    features: dict[str, bool] = {}
+    is_default: bool = False
+    is_active: bool = True
+    sort: int = 0
+
+
+class PlanPatch(BaseModel):
+    name: str | None = Field(None, min_length=2, max_length=80)
+    description: str | None = Field(None, max_length=300)
+    price_monthly: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    limits: dict[str, int | None] | None = None
+    features: dict[str, bool] | None = None
+    is_default: bool | None = None
+    is_active: bool | None = None
+    sort: int | None = None
+
+
+class StorePlanIn(BaseModel):
+    """Assign a plan to a store. plan_id null = the default plan; expires_at null = never expires."""
+    plan_id: UUID | None = None
+    expires_at: datetime | None = None
+    feature_overrides: dict[str, bool] = {}
