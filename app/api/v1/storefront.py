@@ -46,8 +46,10 @@ class Filters:
         self, q: str | None = None, collection: str | None = None,
         min_price: Decimal | None = Query(None, ge=0), max_price: Decimal | None = Query(None, ge=0),
         in_stock: bool = False, on_sale: bool = False,
+        slugs: str | None = Query(None, description="Comma-separated product slugs (the wishlist)", max_length=3000),
     ):
-        self.stmt = catalog_svc.storefront_query(q, collection, min_price, max_price, in_stock, on_sale)
+        wanted = [x for x in (slugs or "").split(",") if x.strip()][:60] if slugs is not None else None
+        self.stmt = catalog_svc.storefront_query(q, collection, min_price, max_price, in_stock, on_sale, wanted)
 
 
 @router.get("/products", response_model=list[ProductOut])
