@@ -171,6 +171,17 @@ class QuestionBlockSettings(_Settings):
     answer: Text(1500) = None
 
 
+class LinkBlockSettings(_Settings):
+    label: Text(40) = None
+    link: Link = None
+
+
+class LinkBlock(_Block):
+    """A menu link in the header or footer."""
+    type: Literal["link"]
+    settings: LinkBlockSettings = LinkBlockSettings()
+
+
 class ImageBlock(_Block):
     type: Literal["image"]
     settings: ImageBlockSettings = ImageBlockSettings()
@@ -204,6 +215,7 @@ class AnnouncementSection(_Section):
 class HeaderSection(_Section):
     type: Literal["header"]
     settings: HeaderSettings = HeaderSettings()
+    blocks: list[LinkBlock] = Field(default_factory=list, max_length=8)  # menu under the header
 
 
 class MainSection(_Section):
@@ -215,6 +227,7 @@ class MainSection(_Section):
 class FooterSection(_Section):
     type: Literal["footer"]
     settings: FooterSettings = FooterSettings()
+    blocks: list[LinkBlock] = Field(default_factory=list, max_length=12)  # footer links
 
 
 class BannerSection(_Section):
@@ -226,6 +239,41 @@ class ProductsSection(_Section):
     """The product list with its heading, filters and grid. Exactly one on the home page."""
     type: Literal["products"]
     settings: ProductsSettings = ProductsSettings()
+
+
+class ProductMainSettings(_Settings):
+    image_side: Literal["left", "right"] | None = None
+    back_link: Literal["show", "hide"] | None = None
+    description: Literal["below", "beside"] | None = None  # under the photos, or in the column with the price
+
+
+class ProductMainSection(_Section):
+    """The product itself: photos, title, price, options and add to cart. Exactly one on the product page."""
+    type: Literal["product_main"]
+    settings: ProductMainSettings = ProductMainSettings()
+
+
+class RelatedSettings(_Settings):
+    heading: Text(120) = None
+    count: Literal["4", "8"] | None = None
+
+
+class RelatedSection(_Section):
+    """More products from the same category, or the newest ones."""
+    type: Literal["related"]
+    settings: RelatedSettings = RelatedSettings()
+
+
+class CollectionHeaderSettings(_Settings):
+    align: Align | None = None
+    tone: Tone | None = None
+    text: Text(600) = None  # shown under the category name on every category page
+
+
+class CollectionHeaderSection(_Section):
+    """The category name at the top of a category page."""
+    type: Literal["collection_header"]
+    settings: CollectionHeaderSettings = CollectionHeaderSettings()
 
 
 class RichTextSection(_Section):
@@ -270,7 +318,8 @@ CONTENT_TYPES = {"rich_text", "image_text", "gallery", "testimonials", "faq", "v
 
 Section = Annotated[
     Union[AnnouncementSection, HeaderSection, MainSection, FooterSection, BannerSection, ProductsSection,
-          RichTextSection, ImageTextSection, GallerySection, TestimonialsSection, FaqSection, VideoSection, ContactSection],
+          RichTextSection, ImageTextSection, GallerySection, TestimonialsSection, FaqSection, VideoSection, ContactSection,
+          ProductMainSection, RelatedSection, CollectionHeaderSection],
     Field(discriminator="type"),
 ]
 
@@ -278,8 +327,24 @@ Section = Annotated[
 KINDS: dict[str, dict] = {
     "layout": {"allowed": {"announcement", "header", "main", "footer"}, "once": {"main", "header", "footer"}, "required": {"main"}},
     "home": {"allowed": {"banner", "products"} | CONTENT_TYPES, "once": {"products"}, "required": {"products"}},
+    # every product page; the product's own details sit in product_main
+    "product": {"allowed": {"product_main", "related"} | CONTENT_TYPES, "once": {"product_main", "related"}, "required": {"product_main"}},
+    # every category page (/collections/<name>)
+    "collection": {"allowed": {"collection_header", "products", "banner"} | CONTENT_TYPES, "once": {"collection_header", "products"}, "required": {"products"}},
+    # pages the seller adds (About, Contact...), stored as kind "p:<name>"
+    "page": {"allowed": {"banner"} | CONTENT_TYPES, "once": set(), "required": set()},
 }
-PageKind = Literal["layout", "home"]
+FIXED_KINDS = ("layout", "home", "product", "collection")
+CUSTOM_KIND = re.compile(r"^p:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
+KIND_PATTERN = r"^(layout|home|product|collection|p:[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)$"
+MAX_CUSTOM_PAGES = 20
+# sections that are the page itself: never hidden, on every screen
+FIXED_SECTIONS = {"main", "products", "product_main"}
+
+
+def rules_for(kind: str) -> dict:
+    return KINDS["page" if CUSTOM_KIND.match(kind) else kind]
+PageKind = Annotated[str, Field(pattern=KIND_PATTERN)]
 
 
 Font = Literal["display", "sans", "serif", "elegant", "classic", "grotesk", "rounded", "condensed", "mono"]
@@ -315,12 +380,18 @@ class PageDoc(BaseModel):
     version: int = DOC_VERSION
     sections: list[Section] = Field(default_factory=list, max_length=MAX_SECTIONS)
     styles: PageStyles | None = None  # layout page only: the whole site's look
+    title: Text(80) = None  # added pages only: the page's name, in the browser tab and as its heading
 
     def check_for(self, kind: str) -> "PageDoc":
         """Rules that depend on the page kind. Raises ValueError with a message for the seller."""
-        rules = KINDS[kind]
+        rules = rules_for(kind)
         if self.styles is not None and kind != "layout":
             raise ValueError("Site styles belong to the layout page")
+        custom = bool(CUSTOM_KIND.match(kind))
+        if custom and not (self.title or "").strip():
+            raise ValueError("Give the page a title")
+        if not custom and self.title is not None:
+            raise ValueError("Only added pages have a title")
         ids = [s.id for s in self.sections]
         if len(ids) != len(set(ids)):
             raise ValueError("Two sections have the same id")
@@ -337,9 +408,9 @@ class PageDoc(BaseModel):
         for t in rules["required"]:
             if not any(s.type == t for s in self.sections):
                 raise ValueError(f"This page needs a {t} section")
-        if any(s.type == "main" and s.hidden for s in self.sections):
+        if any(s.type in FIXED_SECTIONS and s.hidden for s in self.sections):
             raise ValueError("The page content can't be hidden")
-        if any(s.type in ("main", "products") and s.show_on for s in self.sections):
+        if any(s.type in FIXED_SECTIONS and s.show_on for s in self.sections):
             raise ValueError("The page content and products show on every screen")
         if len(json.dumps(self.model_dump(mode="json"))) > MAX_DOC_BYTES:
             raise ValueError("This page is too large. Remove some sections.")

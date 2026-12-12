@@ -11,7 +11,13 @@ from app.core.tenancy import reset_context
 # Serverless (Vercel) instances are short-lived and many: no pooling, one connection per request,
 # so a burst of instances cannot exhaust the database's connection limit.
 _pool = {"poolclass": NullPool} if os.environ.get("VERCEL") else {"pool_pre_ping": True}
-engine = create_async_engine(get_settings().database_url, **_pool)
+# The database sits behind a connection pooler, which shares prepared statements between clients.
+# After a migration changes a column, those shared statements go stale ("cached statement plan is
+# invalid") until the pooler restarts. Without a statement cache every query is planned fresh.
+engine = create_async_engine(
+    get_settings().database_url, **_pool,
+    connect_args={"statement_cache_size": 0, "prepared_statement_cache_size": 0},
+)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

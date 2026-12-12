@@ -1,19 +1,19 @@
 from uuid import UUID
 """Site editor pages. Reading is open to the store's team; saving and publishing need the
 site_editor feature and the owner or manager role."""
-from fastapi import APIRouter, Depends, Header, Path
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, require_roles, store_context, storefront_tenant
 from app.core.database import get_db
 from app.core.security import PREVIEW_MINUTES, create_preview_token, read_preview_token
 from app.models import Role, Tenant
-from app.schemas.pages import PageDoc, PageOut, PagePublishIn, PageSaveIn
+from app.schemas.pages import CUSTOM_KIND, KIND_PATTERN, PageDoc, PageOut, PagePublishIn, PageSaveIn
 from app.services import media, plans
 from app.services import pages as svc
 
 router = APIRouter(tags=["pages"])
-KIND = Path(pattern="^(layout|home)$")
+KIND = Path(pattern=KIND_PATTERN)
 MANAGE = (Role.owner, Role.manager)
 
 
@@ -27,6 +27,12 @@ async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
         published_at=row.published_at.isoformat() if row and row.published_at else None,
         customized=bool(row and row.published), can_edit=eff.features.get("site_editor", False) and ctx.role in MANAGE,
     )
+
+
+@router.get("/store/pages")
+async def list_pages(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """The pages the seller added. (Home, product, category and the layout always exist.)"""
+    return await svc.custom_pages(db, ctx.tenant.id)
 
 
 @router.get("/store/pages/history")
@@ -61,6 +67,12 @@ async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext 
     return await _out(db, ctx, kind)
 
 
+@router.delete("/store/pages/{kind}", status_code=204)
+async def delete_page(kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    await svc.delete_custom(db, ctx.tenant.id, kind)
+
+
 @router.post("/store/pages/preview-token")
 async def preview_token(ctx: StoreContext = Depends(store_context)):
     """A short-lived link token so the editor's preview frame shows unpublished changes."""
@@ -74,6 +86,12 @@ async def storefront_page(
 ):
     """The published page for customers, or the theme-based default. With a valid preview token
     for this same store, the unpublished draft instead (the editor's preview)."""
-    if x_page_draft and read_preview_token(x_page_draft) == t.id:
+    draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
+    if CUSTOM_KIND.match(kind):
+        # an added page exists for customers only once published (the editor's preview also sees drafts)
+        row = await svc.get_row(db, t.id, kind)
+        if row is None or (row.published is None and not draft):
+            raise HTTPException(404, "Page not found")
+    if draft:
         return await svc.draft_doc(db, t.id, kind)
     return await svc.published_doc(db, t.id, kind)

@@ -198,3 +198,64 @@ async def test_history_and_restore_point(client, seller_a, seller_b, admin_token
     # another store can't read this store's history
     assert (await client.get(f"/v1/store/pages/history/{first}", headers=seller_b.h)).status_code == 404
     assert (await client.get("/v1/store/pages/history", headers=seller_b.h)).json() == []
+
+
+async def test_added_pages(client, seller_a, seller_b, admin_token):
+    await activate(client, admin_token, seller_a)
+    h, pub = seller_a.h, {"X-Store-Slug": seller_a.store["slug"]}
+    doc = {"title": "About us", "sections": [{"id": "t", "type": "rich_text", "settings": {"heading": "Our story"}}]}
+    r = await client.put("/v1/store/pages/p:about-us", json={"doc": doc, "base_version": 0}, headers=h)
+    assert r.status_code == 200, r.text
+    assert (await client.get("/v1/store/pages", headers=h)).json()[0] | {"published_at": None} == {
+        "kind": "p:about-us", "slug": "about-us", "title": "About us", "published": False, "published_at": None}
+    # not public until published, except in the editor's preview
+    assert (await client.get("/v1/public/pages/p:about-us", headers=pub)).status_code == 404
+    tok = (await client.post("/v1/store/pages/preview-token", headers=h)).json()["token"]
+    assert (await client.get("/v1/public/pages/p:about-us", headers={**pub, "X-Page-Draft": tok})).json()["title"] == "About us"
+    assert (await client.post("/v1/store/pages/p:about-us/publish", json={"base_version": r.json()["version"]}, headers=h)).status_code == 200
+    assert (await client.get("/v1/public/pages/p:about-us", headers=pub)).json()["sections"][0]["settings"]["heading"] == "Our story"
+    assert (await client.get("/v1/public/pages/p:about-us", headers={"X-Store-Slug": seller_b.store["slug"]})).status_code == 404
+
+    bad = [
+        ("p:x", {"sections": []}),  # no title
+        ("p:about-us2", {"title": "A", "sections": [{"id": "p", "type": "products"}]}),  # no product list on added pages
+        ("home", {"title": "Home", "sections": [{"id": "p", "type": "products"}]}),  # titles only on added pages
+    ]
+    for kind, d in bad:
+        assert (await client.put(f"/v1/store/pages/{kind}", json={"doc": d, "base_version": 0}, headers=h)).status_code == 422, kind
+    for kind in ["p:", "p:Bad", "p:-x", "p:a_b", "settings", "p:" + "a" * 41]:
+        assert (await client.put(f"/v1/store/pages/{kind}", json={"doc": doc, "base_version": 0}, headers=h)).status_code == 422, kind
+
+    assert (await client.delete("/v1/store/pages/home", headers=h)).status_code == 422
+    assert (await client.delete("/v1/store/pages/p:about-us", headers=seller_b.h)).status_code == 404
+    assert (await client.delete("/v1/store/pages/p:about-us", headers=h)).status_code == 204
+    assert (await client.get("/v1/public/pages/p:about-us", headers=pub)).status_code == 404
+    assert (await client.get("/v1/store/pages", headers=h)).json() == []
+
+
+async def test_menus_product_and_category_layouts(client, seller_a, admin_token):
+    await activate(client, admin_token, seller_a)
+    h = seller_a.h
+    lay = (await client.get("/v1/store/pages/layout", headers=h)).json()
+    secs = lay["draft"]["sections"]
+    for s in secs:
+        if s["type"] == "header":
+            s["blocks"] = [{"id": "l1", "type": "link", "settings": {"label": "About", "link": "/pages/about"}}]
+        if s["type"] == "footer":
+            s["blocks"] = [{"id": "l1", "type": "link", "settings": {"label": "Instagram", "link": "https://instagram.com/x"}}]
+    r = await client.put("/v1/store/pages/layout", json={"doc": {**lay["draft"], "sections": secs}, "base_version": lay["version"]}, headers=h)
+    assert r.status_code == 200, r.text
+    bad_menu = [dict(s, blocks=[{"id": "l", "type": "link", "settings": {"label": "x", "link": "javascript:alert(1)"}}]) if s["type"] == "header" else s for s in secs]
+    assert (await client.put("/v1/store/pages/layout", json={"doc": {**lay["draft"], "sections": bad_menu}, "base_version": r.json()["version"]}, headers=h)).status_code == 422
+
+    assert [s["type"] for s in (await client.get("/v1/store/pages/product", headers=h)).json()["draft"]["sections"]] == ["product_main"]
+    assert [s["type"] for s in (await client.get("/v1/store/pages/collection", headers=h)).json()["draft"]["sections"]] == ["collection_header", "products"]
+    prod = {"sections": [{"id": "product", "type": "product_main", "settings": {"image_side": "right"}}, {"id": "f", "type": "faq"}, {"id": "r", "type": "related", "settings": {"count": "4"}}]}
+    assert (await client.put("/v1/store/pages/product", json={"doc": prod, "base_version": 0}, headers=h)).status_code == 200
+    for d in [
+        {"sections": [{"id": "f", "type": "faq"}]},  # the product itself is required
+        {"sections": [{"id": "product", "type": "product_main", "hidden": True}]},
+        {"sections": [{"id": "product", "type": "product_main"}, {"id": "p", "type": "products"}]},
+    ]:
+        assert (await client.put("/v1/store/pages/product", json={"doc": d, "base_version": 1}, headers=h)).status_code == 422, d
+    assert (await client.put("/v1/store/pages/collection", json={"doc": {"sections": [{"id": "x", "type": "collection_header"}]}, "base_version": 0}, headers=h)).status_code == 422

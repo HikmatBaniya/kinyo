@@ -3,11 +3,11 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import PageRevision, StorePage, User
-from app.schemas.pages import KINDS, PageDoc
+from app.schemas.pages import CUSTOM_KIND, FIXED_KINDS, MAX_CUSTOM_PAGES, PageDoc
 
 KEEP_REVISIONS = 30
 
@@ -17,8 +17,14 @@ def default_doc(kind: str) -> PageDoc:
     if kind == "layout":
         sections = [{"id": "announcement", "type": "announcement"}, {"id": "header", "type": "header"},
                     {"id": "main", "type": "main"}, {"id": "footer", "type": "footer"}]
-    else:
+    elif kind == "home":
         sections = [{"id": "banner", "type": "banner"}, {"id": "products", "type": "products"}]
+    elif kind == "product":
+        sections = [{"id": "product", "type": "product_main"}]
+    elif kind == "collection":
+        sections = [{"id": "heading", "type": "collection_header"}, {"id": "products", "type": "products"}]
+    else:  # an added page that was never saved
+        return PageDoc.model_validate({"sections": [], "title": "New page"})
     return PageDoc.model_validate({"sections": sections})
 
 
@@ -68,6 +74,11 @@ async def save_draft(db: AsyncSession, tenant_id: UUID, user_id: UUID, kind: str
         raise _conflict(row)
     data = doc.model_dump(mode="json", exclude_defaults=False)
     if row is None:
+        if CUSTOM_KIND.match(kind):
+            n = (await db.execute(select(func.count()).select_from(StorePage)
+                                  .where(StorePage.tenant_id == tenant_id, StorePage.kind.like("p:%")))).scalar_one()
+            if n >= MAX_CUSTOM_PAGES:
+                raise HTTPException(422, f"A store can have up to {MAX_CUSTOM_PAGES} added pages")
         row = StorePage(tenant_id=tenant_id, kind=kind, draft=data, version=1, updated_by=user_id)
         db.add(row)
     else:
@@ -149,7 +160,8 @@ async def restore_point(db: AsyncSession, tenant_id: UUID, revision_id: UUID) ->
     until = target.created_at + timedelta(seconds=PUBLISH_WINDOW)
     target_kind = (await db.execute(select(StorePage.kind).where(StorePage.id == target.page_id))).scalar_one()
     out = {}
-    for kind in KINDS:
+    kinds = [*FIXED_KINDS, *([target_kind] if CUSTOM_KIND.match(target_kind) else [])]
+    for kind in kinds:
         if kind == target_kind:
             rev = target
         else:
@@ -166,3 +178,25 @@ async def restore_point(db: AsyncSession, tenant_id: UUID, revision_id: UUID) ->
         except ValueError:
             raise HTTPException(422, "This version uses settings the editor no longer accepts, so it can't be restored")
     return out
+
+
+async def custom_pages(db: AsyncSession, tenant_id: UUID) -> list[dict]:
+    """The pages a seller added (About, Contact...), with their address and whether customers can see them."""
+    rows = (await db.execute(select(StorePage).where(StorePage.tenant_id == tenant_id, StorePage.kind.like("p:%"))
+                             .order_by(StorePage.created_at))).scalars().all()
+    out = []
+    for r in rows:
+        title = (r.draft or {}).get("title") or (r.published or {}).get("title") or r.kind[2:]
+        out.append({"kind": r.kind, "slug": r.kind[2:], "title": title, "published": r.published is not None,
+                    "published_at": r.published_at.isoformat() if r.published_at else None})
+    return out
+
+
+async def delete_custom(db: AsyncSession, tenant_id: UUID, kind: str) -> None:
+    if not CUSTOM_KIND.match(kind):
+        raise HTTPException(422, "Only added pages can be deleted")
+    row = await get_row(db, tenant_id, kind)
+    if row is None:
+        raise HTTPException(404, "Page not found")
+    await db.delete(row)  # its versions go with it
+    await db.flush()

@@ -18,7 +18,7 @@ class StorePage(IdMixin, TimestampMixin, TenantOwned, Base):
     __tablename__ = "kinyo_store_pages"
     __table_args__ = (UniqueConstraint("tenant_id", "kind"),)
 
-    kind: Mapped[str] = mapped_column(String(20))  # "layout" (header and footer around every page) or "home"
+    kind: Mapped[str] = mapped_column(String(48))  # "layout", "home", "product", "collection" or "p:<name>" for added pages
     draft: Mapped[dict] = mapped_column(JSONB)
     published: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)  # raised on every save; stops two editors overwriting each other
