@@ -1,13 +1,13 @@
 """Site editor pages: defaults, loading, saving drafts and publishing."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import PageRevision, StorePage
-from app.schemas.pages import PageDoc
+from app.models import PageRevision, StorePage, User
+from app.schemas.pages import KINDS, PageDoc
 
 KEEP_REVISIONS = 30
 
@@ -119,4 +119,50 @@ def styled_theme(theme: dict, doc: PageDoc) -> dict:
         design = dict(out.get("design") or {})
         design["tokens"] = {**(design.get("tokens") or {}), **tokens}
         out["design"] = design
+    return out
+
+
+PUBLISH_WINDOW = 5  # seconds between the two page requests of one publish
+
+
+async def history(db: AsyncSession, tenant_id: UUID) -> list[dict]:
+    """Published versions of both pages, newest first, with who published them."""
+    rows = (await db.execute(
+        select(PageRevision.id, PageRevision.created_at, StorePage.kind, User.full_name)
+        .join(StorePage, StorePage.id == PageRevision.page_id)
+        .outerjoin(User, User.id == PageRevision.created_by)
+        .where(StorePage.tenant_id == tenant_id)
+        .order_by(PageRevision.created_at.desc())
+    )).all()
+    return [{"id": r.id, "at": r.created_at.isoformat(), "kind": r.kind, "by": r.full_name} for r in rows]
+
+
+async def restore_point(db: AsyncSession, tenant_id: UUID, revision_id: UUID) -> dict[str, PageDoc]:
+    """Both pages as customers saw them right after this revision was published.
+    A page with no earlier publish was still on the theme defaults then."""
+    target = (await db.execute(select(PageRevision).join(StorePage, StorePage.id == PageRevision.page_id)
+                               .where(PageRevision.id == revision_id, StorePage.tenant_id == tenant_id))).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(404, "That version no longer exists")
+    # Publishing sends each changed page in its own request a moment apart: the other page's revision
+    # from the same publish lands within a few seconds, so it counts as part of this version.
+    until = target.created_at + timedelta(seconds=PUBLISH_WINDOW)
+    target_kind = (await db.execute(select(StorePage.kind).where(StorePage.id == target.page_id))).scalar_one()
+    out = {}
+    for kind in KINDS:
+        if kind == target_kind:
+            rev = target
+        else:
+            rev = (await db.execute(
+                select(PageRevision).join(StorePage, StorePage.id == PageRevision.page_id)
+                .where(StorePage.tenant_id == tenant_id, StorePage.kind == kind, PageRevision.created_at <= until)
+                .order_by(PageRevision.created_at.desc()).limit(1)
+            )).scalar_one_or_none()
+        if rev is None:
+            out[kind] = default_doc(kind)
+            continue
+        try:
+            out[kind] = PageDoc.model_validate(rev.doc).check_for(kind)
+        except ValueError:
+            raise HTTPException(422, "This version uses settings the editor no longer accepts, so it can't be restored")
     return out

@@ -171,3 +171,30 @@ async def test_show_on_device(client, seller_a, admin_token):
     lay = (await client.get("/v1/store/pages/layout", headers=h)).json()
     main_only_desktop = {**lay["draft"], "sections": [{**s, "show_on": "desktop"} if s["type"] == "main" else s for s in lay["draft"]["sections"]]}
     assert (await client.put("/v1/store/pages/layout", json={"doc": main_only_desktop, "base_version": lay["version"]}, headers=h)).status_code == 422
+
+
+async def test_history_and_restore_point(client, seller_a, seller_b, admin_token):
+    await activate(client, admin_token, seller_a)
+    h = seller_a.h
+    assert (await client.get("/v1/store/pages/history", headers=h)).json() == []
+
+    async def publish_home(title):
+        cur = (await client.get("/v1/store/pages/home", headers=h)).json()
+        doc = {"sections": [{"id": "b", "type": "banner", "settings": {"title": title}}, {"id": "p", "type": "products"}]}
+        v = (await client.put("/v1/store/pages/home", json={"doc": doc, "base_version": cur["version"]}, headers=h)).json()["version"]
+        assert (await client.post("/v1/store/pages/home/publish", json={"base_version": v}, headers=h)).status_code == 200
+
+    await publish_home("First")
+    await publish_home("Second")
+    hist = (await client.get("/v1/store/pages/history", headers=h)).json()
+    assert [e["kind"] for e in hist] == ["home", "home"] and hist[0]["by"]
+    first = hist[-1]["id"]
+    point = (await client.get(f"/v1/store/pages/history/{first}", headers=h)).json()
+    assert point["home"]["sections"][0]["settings"]["title"] == "First"
+    assert [s["type"] for s in point["layout"]["sections"]] == ["announcement", "header", "main", "footer"]  # never published: defaults
+    # restoring only reads: nothing changed for customers
+    live = (await client.get("/v1/public/pages/home", headers={"X-Store-Slug": seller_a.store["slug"]})).json()
+    assert live["sections"][0]["settings"]["title"] == "Second"
+    # another store can't read this store's history
+    assert (await client.get(f"/v1/store/pages/history/{first}", headers=seller_b.h)).status_code == 404
+    assert (await client.get("/v1/store/pages/history", headers=seller_b.h)).json() == []

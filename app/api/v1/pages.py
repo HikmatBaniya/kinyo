@@ -1,3 +1,4 @@
+from uuid import UUID
 """Site editor pages. Reading is open to the store's team; saving and publishing need the
 site_editor feature and the owner or manager role."""
 from fastapi import APIRouter, Depends, Header, Path
@@ -26,6 +27,18 @@ async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
         published_at=row.published_at.isoformat() if row and row.published_at else None,
         customized=bool(row and row.published), can_edit=eff.features.get("site_editor", False) and ctx.role in MANAGE,
     )
+
+
+@router.get("/store/pages/history")
+async def page_history(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Every published version (both pages), newest first."""
+    return await svc.history(db, ctx.tenant.id)
+
+
+@router.get("/store/pages/history/{revision_id}")
+async def page_restore_point(revision_id: UUID, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Both pages as they were right after that publish. The editor loads them into the draft (nothing goes live)."""
+    return await svc.restore_point(db, ctx.tenant.id, revision_id)
 
 
 @router.get("/store/pages/{kind}", response_model=PageOut)
