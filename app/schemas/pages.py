@@ -6,15 +6,46 @@ defaults looks exactly like the store did before the editor existed, and later B
 changes still reach it. Section types are a closed list; the storefront skips any type it doesn't know.
 """
 import json
+import re
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 DOC_VERSION = 1
 MAX_SECTIONS = 40
 MAX_DOC_BYTES = 256 * 1024
 SectionId = Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,24}$")]
 Hex = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+def _link(v: str | None) -> str | None:
+    """Buttons may point inside the store (/products/...), to https sites, email or phone. Nothing else:
+    no javascript:, data: or protocol-relative //evil links."""
+    if v in (None, ""):
+        return None
+    v = v.strip()
+    if re.fullmatch(r"/(?!/)[\w\-./?=&%#~+]*", v) or re.fullmatch(r"https://[^\s<>\"']+", v) \
+            or re.fullmatch(r"mailto:[^\s<>\"']+", v) or re.fullmatch(r"tel:\+?[0-9 ()-]{3,20}", v):
+        return v
+    raise ValueError("Links can go to a page in your store (starting with /), an https:// address, mailto: or tel:")
+
+
+Link = Annotated[str | None, Field(None, max_length=500), AfterValidator(_link)]
+VIDEO = re.compile(r"https://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?v=|shorts/|embed/)|youtu\.be/)([\w-]{11})(?:[?&#].*)?"
+                   r"|https://(?:www\.)?vimeo\.com/(\d{6,12})(?:[?#].*)?")
+
+
+def _video(v: str | None) -> str | None:
+    if v in (None, ""):
+        return None
+    if not VIDEO.fullmatch(v.strip()):
+        raise ValueError("Paste a YouTube or Vimeo link")
+    return v.strip()
+
+
+VideoUrl = Annotated[str | None, Field(None, max_length=300), AfterValidator(_video)]
+Text = lambda n: Annotated[str | None, Field(None, max_length=n)]  # noqa: E731
+Image = Annotated[str | None, Field(None, max_length=600)]
 
 
 class _Settings(BaseModel):
@@ -58,6 +89,101 @@ class ProductsSettings(_Settings):
     grid: Literal["comfortable", "airy", "dense", "large"] | None = None
 
 
+# ---------- content sections (home page, M3) ----------
+Align = Literal["left", "center"]
+Width = Literal["narrow", "wide"]
+Tone = Literal["plain", "soft", "brand"]  # background: page, a light tint, or the brand colour
+
+
+class RichTextSettings(_Settings):
+    heading: Text(120) = None
+    body: Text(3000) = None
+    button: Text(30) = None
+    link: Link = None
+    align: Align | None = None
+    tone: Tone | None = None
+
+
+class ImageTextSettings(_Settings):
+    image_url: Image = None
+    heading: Text(120) = None
+    body: Text(2000) = None
+    button: Text(30) = None
+    link: Link = None
+    image_side: Literal["left", "right"] | None = None
+    tone: Tone | None = None
+
+
+class GallerySettings(_Settings):
+    heading: Text(120) = None
+    columns: Literal["2", "3", "4"] | None = None
+    shape: Literal["square", "portrait", "landscape"] | None = None
+
+
+class TestimonialsSettings(_Settings):
+    heading: Text(120) = None
+    tone: Tone | None = None
+
+
+class FaqSettings(_Settings):
+    heading: Text(120) = None
+    tone: Tone | None = None
+
+
+class VideoSettings(_Settings):
+    heading: Text(120) = None
+    url: VideoUrl = None
+    caption: Text(300) = None
+
+
+class ContactSettings(_Settings):
+    heading: Text(120) = None
+    body: Text(600) = None
+    phone: Annotated[str | None, Field(None, max_length=20, pattern=r"^\+?[0-9 ()-]{6,20}$")] = None
+    whatsapp: Annotated[str | None, Field(None, max_length=20, pattern=r"^\+?[0-9 ()-]{6,20}$")] = None
+    email: Annotated[str | None, Field(None, max_length=120, pattern=r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")] = None
+    address: Text(300) = None
+    hours: Text(200) = None
+    tone: Tone | None = None
+
+
+class _Block(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: SectionId
+
+
+class ImageBlockSettings(_Settings):
+    image_url: Image = None
+    caption: Text(120) = None
+    link: Link = None
+
+
+class QuoteBlockSettings(_Settings):
+    quote: Text(600) = None
+    name: Text(80) = None
+    detail: Text(80) = None  # e.g. "Kathmandu" or "Bought a pashmina"
+
+
+class QuestionBlockSettings(_Settings):
+    question: Text(200) = None
+    answer: Text(1500) = None
+
+
+class ImageBlock(_Block):
+    type: Literal["image"]
+    settings: ImageBlockSettings = ImageBlockSettings()
+
+
+class QuoteBlock(_Block):
+    type: Literal["quote"]
+    settings: QuoteBlockSettings = QuoteBlockSettings()
+
+
+class QuestionBlock(_Block):
+    type: Literal["question"]
+    settings: QuestionBlockSettings = QuestionBlockSettings()
+
+
 class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: SectionId
@@ -96,15 +222,56 @@ class ProductsSection(_Section):
     settings: ProductsSettings = ProductsSettings()
 
 
+class RichTextSection(_Section):
+    type: Literal["rich_text"]
+    settings: RichTextSettings = RichTextSettings()
+
+
+class ImageTextSection(_Section):
+    type: Literal["image_text"]
+    settings: ImageTextSettings = ImageTextSettings()
+
+
+class GallerySection(_Section):
+    type: Literal["gallery"]
+    settings: GallerySettings = GallerySettings()
+    blocks: list[ImageBlock] = Field(default_factory=list, max_length=12)
+
+
+class TestimonialsSection(_Section):
+    type: Literal["testimonials"]
+    settings: TestimonialsSettings = TestimonialsSettings()
+    blocks: list[QuoteBlock] = Field(default_factory=list, max_length=12)
+
+
+class FaqSection(_Section):
+    type: Literal["faq"]
+    settings: FaqSettings = FaqSettings()
+    blocks: list[QuestionBlock] = Field(default_factory=list, max_length=20)
+
+
+class VideoSection(_Section):
+    type: Literal["video"]
+    settings: VideoSettings = VideoSettings()
+
+
+class ContactSection(_Section):
+    type: Literal["contact"]
+    settings: ContactSettings = ContactSettings()
+
+
+CONTENT_TYPES = {"rich_text", "image_text", "gallery", "testimonials", "faq", "video", "contact"}
+
 Section = Annotated[
-    Union[AnnouncementSection, HeaderSection, MainSection, FooterSection, BannerSection, ProductsSection],
+    Union[AnnouncementSection, HeaderSection, MainSection, FooterSection, BannerSection, ProductsSection,
+          RichTextSection, ImageTextSection, GallerySection, TestimonialsSection, FaqSection, VideoSection, ContactSection],
     Field(discriminator="type"),
 ]
 
 # Which section types each page kind accepts, and which must appear exactly once.
 KINDS: dict[str, dict] = {
     "layout": {"allowed": {"announcement", "header", "main", "footer"}, "once": {"main", "header", "footer"}, "required": {"main"}},
-    "home": {"allowed": {"banner", "products"}, "once": {"products"}, "required": {"products"}},
+    "home": {"allowed": {"banner", "products"} | CONTENT_TYPES, "once": {"products"}, "required": {"products"}},
 }
 PageKind = Literal["layout", "home"]
 
@@ -120,6 +287,10 @@ class PageDoc(BaseModel):
         ids = [s.id for s in self.sections]
         if len(ids) != len(set(ids)):
             raise ValueError("Two sections have the same id")
+        for s in self.sections:
+            bids = [b.id for b in getattr(s, "blocks", [])]
+            if len(bids) != len(set(bids)):
+                raise ValueError("Two items in a section have the same id")
         for s in self.sections:
             if s.type not in rules["allowed"]:
                 raise ValueError(f"A {s.type} section can't go on this page")

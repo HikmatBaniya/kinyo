@@ -77,3 +77,45 @@ async def test_preview_token_shows_the_draft_only_for_its_store(client, seller_a
     assert first(await client.get("/v1/public/pages/home", headers={**a, "X-Page-Draft": "nonsense"})) == "banner"
     access = seller_a.h["Authorization"].split()[1]
     assert first(await client.get("/v1/public/pages/home", headers={**a, "X-Page-Draft": access})) == "banner"  # a sign-in token isn't a preview token
+
+
+async def test_content_sections_and_blocks(client, seller_a, seller_b):
+    h = seller_a.h
+
+    async def put(extra, base=0):
+        doc = {"sections": [{"id": "p", "type": "products"}, *extra]}
+        return await client.put("/v1/store/pages/home", json={"doc": doc, "base_version": base}, headers=h)
+
+    good = [
+        {"id": "about", "type": "rich_text", "settings": {"heading": "Our story", "body": "Line one\n\nLine two", "button": "Shop", "link": "/products/hat"}},
+        {"id": "it", "type": "image_text", "settings": {"heading": "Handmade", "link": "https://example.com/x", "image_side": "right"}},
+        {"id": "g", "type": "gallery", "settings": {"columns": "3"}, "blocks": [{"id": "i1", "type": "image", "settings": {"caption": "A"}}]},
+        {"id": "t", "type": "testimonials", "blocks": [{"id": "q1", "type": "quote", "settings": {"quote": "Great", "name": "Sita"}}]},
+        {"id": "f", "type": "faq", "blocks": [{"id": "a", "type": "question", "settings": {"question": "COD?", "answer": "Yes"}}]},
+        {"id": "v", "type": "video", "settings": {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
+        {"id": "c", "type": "contact", "settings": {"phone": "+977 9800000000", "email": "shop@example.com"}},
+    ]
+    r = await put(good)
+    assert r.status_code == 200, r.text
+    assert [s["type"] for s in r.json()["draft"]["sections"]][1:] == ["rich_text", "image_text", "gallery", "testimonials", "faq", "video", "contact"]
+    v = r.json()["version"]
+
+    bad = [
+        [{"id": "x", "type": "rich_text", "settings": {"link": "javascript:alert(1)"}}],
+        [{"id": "x", "type": "rich_text", "settings": {"link": "//evil.example"}}],
+        [{"id": "x", "type": "image_text", "settings": {"link": "data:text/html,hi"}}],
+        [{"id": "x", "type": "video", "settings": {"url": "https://evil.example/watch?v=dQw4w9WgXcQ"}}],
+        [{"id": "x", "type": "contact", "settings": {"phone": "<script>"}}],
+        [{"id": "x", "type": "faq", "blocks": [{"id": "a", "type": "question"}, {"id": "a", "type": "question"}]}],  # same item id
+        [{"id": "x", "type": "faq", "blocks": [{"id": "a", "type": "image"}]}],  # wrong item type
+        [{"id": "x", "type": "gallery", "blocks": [{"id": f"i{n}", "type": "image"} for n in range(13)]}],  # too many
+        [{"id": "x", "type": "rich_text", "settings": {"heading": "x" * 121}}],
+    ]
+    for extra in bad:
+        assert (await put(extra, v)).status_code == 422, extra
+    other = f"/media/{seller_b.store['id']}/x.webp"
+    r = await put([{"id": "g", "type": "gallery", "blocks": [{"id": "i", "type": "image", "settings": {"image_url": other}}]}], v)
+    assert r.status_code == 422  # another store's photo inside a block
+    # content sections can't go in the layout
+    r = await client.put("/v1/store/pages/layout", json={"doc": {"sections": [{"id": "m", "type": "main"}, {"id": "f", "type": "faq"}]}, "base_version": 0}, headers=h)
+    assert r.status_code == 422

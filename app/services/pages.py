@@ -98,4 +98,9 @@ async def publish(db: AsyncSession, tenant_id: UUID, user_id: UUID, kind: str, b
 
 
 def media_urls(doc: PageDoc) -> list[str]:
-    return [s.settings.image_url for s in doc.sections if s.type == "banner" and s.settings.image_url]
+    """Every image a page uses, so the API can check they all belong to the store."""
+    urls = []
+    for s in doc.sections:
+        urls.append(getattr(s.settings, "image_url", None))
+        urls += [getattr(b.settings, "image_url", None) for b in getattr(s, "blocks", [])]
+    return [u for u in urls if u]
