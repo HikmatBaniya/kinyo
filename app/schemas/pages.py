@@ -101,6 +101,7 @@ class RichTextSettings(_Settings):
     button: Text(30) = None
     link: Link = None
     align: Align | None = None
+    mobile_align: Align | None = None
     tone: Tone | None = None
 
 
@@ -117,6 +118,7 @@ class ImageTextSettings(_Settings):
 class GallerySettings(_Settings):
     heading: Text(120) = None
     columns: Literal["2", "3", "4"] | None = None
+    mobile_columns: Literal["1", "2"] | None = None
     shape: Literal["square", "portrait", "landscape"] | None = None
 
 
@@ -184,10 +186,14 @@ class QuestionBlock(_Block):
     settings: QuestionBlockSettings = QuestionBlockSettings()
 
 
+Device = Literal["desktop", "mobile"]
+
+
 class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: SectionId
     hidden: bool = False
+    show_on: Device | None = None  # None: every screen; "desktop": computers and tablets only; "mobile": phones only
 
 
 class AnnouncementSection(_Section):
@@ -333,6 +339,8 @@ class PageDoc(BaseModel):
                 raise ValueError(f"This page needs a {t} section")
         if any(s.type == "main" and s.hidden for s in self.sections):
             raise ValueError("The page content can't be hidden")
+        if any(s.type in ("main", "products") and s.show_on for s in self.sections):
+            raise ValueError("The page content and products show on every screen")
         if len(json.dumps(self.model_dump(mode="json"))) > MAX_DOC_BYTES:
             raise ValueError("This page is too large. Remove some sections.")
         return self

@@ -148,3 +148,26 @@ async def test_site_styles_draft_and_publish(client, seller_a, admin_token):
     home = (await client.get("/v1/store/pages/home", headers=h)).json()
     r = await client.put("/v1/store/pages/home", json={"doc": {**home["draft"], "styles": {"primary": "#000000"}}, "base_version": home["version"]}, headers=h)
     assert r.status_code == 422
+
+
+async def test_show_on_device(client, seller_a, admin_token):
+    await activate(client, admin_token, seller_a)
+    h = seller_a.h
+    doc = {"sections": [
+        {"id": "b", "type": "banner", "show_on": "desktop"},
+        {"id": "t", "type": "rich_text", "show_on": "mobile", "settings": {"heading": "Hi", "align": "left", "mobile_align": "center"}},
+        {"id": "g", "type": "gallery", "settings": {"columns": "4", "mobile_columns": "1"}},
+        {"id": "p", "type": "products"},
+    ]}
+    r = await client.put("/v1/store/pages/home", json={"doc": doc, "base_version": 0}, headers=h)
+    assert r.status_code == 200, r.text
+    v = r.json()["version"]
+    for bad in [
+        {"sections": [{"id": "p", "type": "products", "show_on": "mobile"}]},
+        {"sections": [{"id": "p", "type": "products"}, {"id": "b", "type": "banner", "show_on": "tablet"}]},
+        {"sections": [{"id": "p", "type": "products"}, {"id": "g", "type": "gallery", "settings": {"mobile_columns": "3"}}]},
+    ]:
+        assert (await client.put("/v1/store/pages/home", json={"doc": bad, "base_version": v}, headers=h)).status_code == 422, bad
+    lay = (await client.get("/v1/store/pages/layout", headers=h)).json()
+    main_only_desktop = {**lay["draft"], "sections": [{**s, "show_on": "desktop"} if s["type"] == "main" else s for s in lay["draft"]["sections"]]}
+    assert (await client.put("/v1/store/pages/layout", json={"doc": main_only_desktop, "base_version": lay["version"]}, headers=h)).status_code == 422
