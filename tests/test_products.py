@@ -85,7 +85,7 @@ async def test_bulk_and_permanent_delete(client, seller_a):
 
 
 async def test_cost_price_stays_private(client, seller_a, admin_token):
-    from tests.conftest import activate
+    from tests.conftest import PRODUCT, activate
     await activate(client, admin_token, seller_a)
     await client.post("/v1/store/products", json=NUGGETS, headers=seller_a.h)
     r = await client.get("/v1/public/products/chicken-nuggets", headers={"X-Store-Slug": seller_a.store["slug"]})
@@ -104,3 +104,26 @@ async def test_categories_on_create_and_update(client, seller_a):
     assert [i["title"] for i in page["items"]] == ["Honey"]
     r = await client.patch(f"/v1/store/products/{r.json()['id']}", json={"collection_ids": []}, headers=h)
     assert r.status_code == 200 and r.json()["collection_ids"] == []
+
+
+async def test_categories_counts_rename_delete(client, seller_a, admin_token):
+    from tests.conftest import PRODUCT, activate
+    await activate(client, admin_token, seller_a)
+    c = (await client.post("/v1/store/collections", json={"title": "Kurtas"}, headers=seller_a.h)).json()
+    empty = (await client.post("/v1/store/collections", json={"title": "Empty"}, headers=seller_a.h)).json()
+    for status in ("published", "draft", "archived"):
+        r = await client.post("/v1/store/products", json={**PRODUCT, "status": status, "collection_ids": [c["id"]],
+                              "variants": [{"sku": f"K-{status}", "title": "M", "price": "100", "on_hand": 1}]}, headers=seller_a.h)
+        assert r.status_code == 201, r.text
+    rows = {x["id"]: x for x in (await client.get("/v1/store/collections", headers=seller_a.h)).json()}
+    assert (rows[c["id"]]["products"], rows[c["id"]]["published"]) == (2, 1)  # archived not counted
+    assert rows[empty["id"]]["products"] == 0
+
+    r = await client.patch(f"/v1/store/collections/{c['id']}", json={"title": "Kurta sets"}, headers=seller_a.h)
+    assert r.status_code == 200 and r.json()["title"] == "Kurta sets" and r.json()["slug"] == c["slug"]
+    assert (await client.delete(f"/v1/store/collections/{empty['id']}", headers=seller_a.h)).status_code == 204
+    assert {x["id"] for x in (await client.get("/v1/store/collections", headers=seller_a.h)).json()} == {c["id"]}
+
+    # the public storefront lists categories without counts
+    pub = await client.get("/v1/public/collections", headers={"X-Store-Host": f"{seller_a.store['slug']}.localhost"})
+    assert pub.status_code == 200 and pub.json() == [{"id": c["id"], "title": "Kurta sets", "slug": c["slug"]}]

@@ -31,6 +31,39 @@ class UserOut(ORM):
     email: EmailStr
     full_name: str
     is_platform_admin: bool
+    avatar_url: str | None = None
+    has_password: bool = True  # False for accounts made with Google that never set one
+    google_linked: bool = False
+    password_changed_at: datetime | None = None
+    created_at: datetime | None = None
+
+    @classmethod
+    def of(cls, u) -> "UserOut":
+        return cls(id=u.id, email=u.email, full_name=u.full_name, is_platform_admin=u.is_platform_admin, avatar_url=u.avatar_url,
+                   has_password=u.password_hash is not None, google_linked=u.google_sub is not None,
+                   password_changed_at=u.password_changed_at, created_at=u.created_at)
+
+
+class ProfileIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=120)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str | None = Field(None, max_length=128)  # not needed when setting a first password
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(max_length=2000)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ResetCheckOut(BaseModel):
+    email: str  # partly hidden, e.g. ni***@gmail.com
 
 
 class TokenOut(BaseModel):
@@ -122,6 +155,11 @@ class Theme(BaseModel):
     banner_title: str = Field("", max_length=80)
     banner_subtitle: str = Field("", max_length=160)
     banner_cta: str = Field("", max_length=30)
+    # How the banner sits on the page: a rounded card, edge to edge, image beside text, or text under the image
+    banner_layout: Literal["card", "full", "split", "below"] = "card"
+    banner_height: Literal["short", "medium", "tall"] = "medium"
+    banner_align: Literal["left", "center"] = "left"
+    banner_shade: Literal["dark", "light", "none"] = "dark"  # tint over the photo so text stays readable
     filters: FilterSettings = FilterSettings()
 
     @field_validator("template")
@@ -404,10 +442,20 @@ class CollectionIn(BaseModel):
     slug: str | None = None
 
 
-class CollectionOut(ORM):
+class PublicCollectionOut(ORM):
+    """A category as the storefront shows it: no counts."""
     id: UUID
     title: str
     slug: str
+
+
+class CollectionOut(PublicCollectionOut):
+    products: int = 0  # products in it that aren't archived
+    published: int = 0  # of those, the ones customers can see
+
+
+class CollectionPatch(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 # cart & orders
@@ -491,3 +539,47 @@ class StatusIn(BaseModel):
 class TrackIn(BaseModel):
     visitor: str = Field(min_length=8, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
     path: str = Field(min_length=1, max_length=300, pattern=r"^/[^\s?#]*$")
+
+
+class PlanIn(BaseModel):
+    """Create or edit a plan. Limits: a number, or null for unlimited. Features: name → on/off."""
+    code: str = Field(..., pattern=r"^[a-z0-9-]{2,40}$")
+    name: str = Field(..., min_length=2, max_length=80)
+    description: str = Field("", max_length=300)
+    price_monthly: Decimal = Field(Decimal("0"), ge=0, max_digits=12, decimal_places=2)
+    limits: dict[str, int | None] = {}
+    features: dict[str, bool] = {}
+    is_default: bool = False
+    is_active: bool = True
+    sort: int = 0
+
+
+class PlanPatch(BaseModel):
+    name: str | None = Field(None, min_length=2, max_length=80)
+    description: str | None = Field(None, max_length=300)
+    price_monthly: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    limits: dict[str, int | None] | None = None
+    features: dict[str, bool] | None = None
+    is_default: bool | None = None
+    is_active: bool | None = None
+    sort: int | None = None
+
+
+class StorePlanIn(BaseModel):
+    """Assign a plan to a store. plan_id null = the default plan; expires_at null = never expires."""
+    plan_id: UUID | None = None
+    expires_at: datetime | None = None
+    feature_overrides: dict[str, bool] = {}
+
+
+class AdminUserPatch(BaseModel):
+    is_active: bool | None = None
+    is_platform_admin: bool | None = None
+
+
+class PlatformSettingsIn(BaseModel):
+    signups_open: bool = True
+    auto_approve_stores: bool = True
+    reserved_slugs: list[str] = Field(default_factory=list, max_length=500)
+    announcement: str = Field("", max_length=300)
+    announcement_tone: Literal["info", "warning"] = "info"

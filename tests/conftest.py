@@ -21,7 +21,9 @@ async def cleanup():
         await db.execute(text(
             "delete from kinyo_tenants where id in (select tenant_id from kinyo_memberships m "
             "join kinyo_users u on u.id=m.user_id where u.email like :p)"), {"p": f"%{DOMAIN}"})
+        await db.execute(text("delete from kinyo_admin_actions where actor_id in (select id from kinyo_users where email like :p)"), {"p": f"%{DOMAIN}"})
         await db.execute(text("delete from kinyo_users where email like :p"), {"p": f"%{DOMAIN}"})
+        await db.execute(text("delete from kinyo_plans where code like '%-test'"))
         await db.commit()
     await engine.dispose()
 
@@ -57,7 +59,7 @@ class Seller:
         return h
 
 
-async def make_seller(client, approve=False, admin_token=None) -> Seller:
+async def make_seller(client, approve=False, admin_token=None, plan: str | None = "business") -> Seller:
     tag = uuid.uuid4().hex[:8]
     r = await client.post("/v1/auth/register", json={"email": f"s{tag}{DOMAIN}", "password": "password123", "full_name": "T"})
     assert r.status_code == 201, r.text
@@ -65,6 +67,12 @@ async def make_seller(client, approve=False, admin_token=None) -> Seller:
     r = await client.post("/v1/stores", json={"name": f"Shop {tag}", "slug": f"shop-{tag}"}, headers=s.h)
     assert r.status_code == 201, r.text
     s.store = r.json()
+    if plan:  # most tests exercise features, not plan limits
+        async with SessionLocal() as db:
+            await db.execute(text("select set_config('app.bypass_rls','on',true)"))
+            await db.execute(text("update kinyo_tenants set plan_id=(select id from kinyo_plans where code=:c) where id=:t"),
+                             {"c": plan, "t": s.store["id"]})
+            await db.commit()
     return s
 
 

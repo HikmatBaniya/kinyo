@@ -13,6 +13,7 @@ from app.api.deps import StoreContext, require_roles, store_context
 from app.core.database import get_db
 from app.models import InventoryItem, Order, OrderStatus, PaymentStatus, Product, ProductStatus, Role
 from app.schemas import OrderOut, StatusIn
+from app.services import plans
 from app.services import analytics, commerce
 from app.services import orders as svc
 
@@ -75,6 +76,7 @@ async def order_page(
 async def export_orders(
     f: OrderFilters = Depends(), ids: list[UUID] | None = Query(None),
     ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+    _: StoreContext = Depends(plans.require_feature("exports")),
 ):
     """Excel workbook of the orders matching the filters (or just `ids`), with an Orders and an Items sheet."""
     q = svc.query(f.sort, [Order.id.in_(ids)] if ids else f.conds()).limit(10000)
@@ -140,13 +142,29 @@ async def store_analytics(
     """`days` back from today, or an explicit date range (Nepal calendar days, at most a year)."""
     if date_from and date_to and (date_to - date_from).days > 366:
         raise HTTPException(422, "Pick a range of a year or less")
+    # the last 30 days are free; anything earlier needs full analytics
+    if (date_from or analytics.today() - timedelta(days=days - 1)) < analytics.today() - timedelta(days=29):
+        await plans.ensure_feature(db, ctx.tenant, "analytics_full")
     return await analytics.build(db, days, date_from, date_to)
+
+
+@router.get("/analytics/locations")
+async def analytics_locations(
+    days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
+    ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+    _: StoreContext = Depends(plans.require_feature("analytics_full")),
+):
+    """Sales by province, district and city of Nepal. Part of Full analytics."""
+    if date_from and date_to and (date_to - date_from).days > 366:
+        raise HTTPException(422, "Pick a range of a year or less")
+    return await analytics.locations(db, days, date_from, date_to)
 
 
 @router.get("/analytics/export")
 async def export_analytics(
     days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
     ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+    _: StoreContext = Depends(plans.require_feature("exports")),
 ):
     a = await analytics.build(db, days, date_from, date_to)
     name = ctx.tenant.name

@@ -47,7 +47,7 @@ async def register_and_accept(token: str, body: InviteRegisterIn, db: AsyncSessi
         await db.flush()
     await team.accept(db, inv, store, user)
     await db.commit()
-    return InviteAcceptedOut(store_id=store.id, access_token=create_access_token(user.id))
+    return InviteAcceptedOut(store_id=store.id, access_token=create_access_token(user.id, user.token_version))
 
 
 @router.post("/invitations/{token}/decline", status_code=204)

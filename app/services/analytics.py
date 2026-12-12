@@ -191,3 +191,57 @@ def workbook(a: dict, store_name: str) -> bytes:
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+async def locations(db: AsyncSession, days: int = 30, date_from: date | None = None, date_to: date | None = None) -> dict:
+    """Orders by province, district and city (Nepal), for the map. Cities are matched to districts by name."""
+    from app.services import nepal
+
+    last = min(date_to or today(), today())
+    first = date_from or (last - timedelta(days=days - 1))
+    if first > last:
+        first, last = last, first
+    start, end = _utc(first), _utc(last + timedelta(days=1))
+    city = func.lower(func.trim(Order.city))
+    rows = (await db.execute(
+        select(city, func.count().filter(REAL), func.coalesce(func.sum(Order.total).filter(REAL), 0),
+               func.count().filter(Order.status == OrderStatus.cancelled), func.count().filter(Order.status == OrderStatus.delivered))
+        .where(Order.created_at >= start, Order.created_at < end).group_by(city)
+    )).all()
+    # distinct buyers per city, to count customers per district without double counting across spellings
+    buyers = (await db.execute(select(city, PHONE).where(REAL, Order.created_at >= start, Order.created_at < end).distinct())).all()
+
+    blank = lambda: {"orders": 0, "sales": 0.0, "cancelled": 0, "delivered": 0, "customers": set()}  # noqa: E731
+    by_d, by_p, unknown, cities = {}, {}, blank(), []
+    where = {}
+    for c, n, amt, canc, deliv in rows:
+        d = nepal.district_for(c)
+        p = nepal.province_for(d)
+        where[c] = (d, p)
+        for bucket in ([by_d.setdefault(d, blank()), by_p.setdefault(p, blank())] if d else [unknown]):
+            bucket["orders"] += n; bucket["sales"] += float(amt); bucket["cancelled"] += canc; bucket["delivered"] += deliv
+        if n:
+            cities.append({"city": (c or "").title() or "(blank)", "district": d, "province": nepal.PROVINCES.get(p) if p else None,
+                           "orders": n, "sales": float(amt)})
+    for c, phone in buyers:
+        d, p = where.get(c, (None, None))
+        for bucket in ([by_d[d], by_p[p]] if d else [unknown]):
+            bucket["customers"].add(phone)
+
+    total_sales = sum(b["sales"] for b in by_p.values()) + unknown["sales"]
+
+    def out(b: dict) -> dict:
+        placed = b["orders"] + b["cancelled"]
+        return {"orders": b["orders"], "sales": round(b["sales"], 2), "customers": len(b["customers"]),
+                "avg_order": round(b["sales"] / b["orders"], 2) if b["orders"] else 0,
+                "share": round(b["sales"] / total_sales * 100, 1) if total_sales else 0,
+                "cancel_rate": round(b["cancelled"] / placed * 100, 1) if placed else None,
+                "delivered": b["delivered"]}
+
+    return {
+        "from": first.isoformat(), "to": last.isoformat(),
+        "provinces": sorted(({"code": p, "name": nepal.PROVINCES[p], **out(b)} for p, b in by_p.items()), key=lambda x: -x["sales"]),
+        "districts": sorted(({"name": d, "province": nepal.DISTRICTS[d], **out(b)} for d, b in by_d.items()), key=lambda x: -x["sales"]),
+        "cities": sorted(cities, key=lambda x: -x["sales"])[:50],
+        "unknown": {**out(unknown), "examples": sorted({x["city"] for x in cities if not x["district"]})[:10]},
+    }

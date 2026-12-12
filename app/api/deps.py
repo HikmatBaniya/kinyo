@@ -19,9 +19,9 @@ bearer = HTTPBearer(auto_error=False)
 async def current_user(
     creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: AsyncSession = Depends(get_db)
 ) -> User:
-    uid = decode_access_token(creds.credentials) if creds else None
-    user = await db.get(User, uid) if uid else None
-    if not user or not user.is_active:
+    claims = decode_access_token(creds.credentials) if creds else None
+    user = await db.get(User, claims[0]) if claims else None
+    if not user or not user.is_active or claims[1] != user.token_version:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
     return user
 

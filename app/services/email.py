@@ -92,3 +92,17 @@ def invite_accepted(store: str, member: str, role: str, url: str) -> tuple[str, 
     h = _layout(f"{e(member)} joined your team", [f"<b>{e(member)}</b> accepted your invitation and is now a <b>{e(role)}</b> at <b>{e(store)}</b>."], ("View team", url))
     t = f"{member} accepted your invitation and is now a {role} at {store}.\n\nView your team: {url}"
     return subject, h, t
+
+
+def password_reset(name: str, url: str, minutes: int) -> tuple[str, str, str]:
+    e = html.escape
+    subject = "Reset your Kinyo password"
+    h = _layout(
+        "Reset your password",
+        [f"Hi {e(name)},", "Someone asked to reset the password for your Kinyo account. If it was you, choose a new password with the button below."],
+        ("Choose a new password", url),
+        f"This link works once and expires in {minutes} minutes. If you didn't ask for this, ignore this email: your password stays the same.",
+    )
+    t = (f"Hi {name},\n\nSomeone asked to reset the password for your Kinyo account.\n\nChoose a new password: {url}\n\n"
+         f"This link works once and expires in {minutes} minutes. If you didn't ask for this, ignore this email.")
+    return subject, h, t

@@ -10,11 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, require_roles, store_context
 from app.core.database import get_db
-from app.models import Collection, InventoryItem, Product, ProductStatus, ProductVariant, Role
+from app.models import Collection, InventoryItem, Product, ProductCollection, ProductStatus, ProductVariant, Role
 from app.schemas import (
-    BulkAction, CollectionIn, CollectionOut, ProductCreate, ProductOut, ProductPage, ProductUpdate, StockUpdate,
+    BulkAction, CollectionIn, CollectionOut, CollectionPatch, ProductCreate, ProductOut, ProductPage, ProductUpdate, StockUpdate,
     VariantIn, VariantOut,
 )
+from app.services import plans
 from app.services import catalog as svc
 from app.services import media
 
@@ -77,6 +78,10 @@ async def product_page(
 @router.post("/products/bulk")
 async def bulk_products(body: BulkAction, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
     products = (await db.execute(select(Product).where(Product.id.in_(body.ids)))).scalars().all()
+    if body.action in ("publish", "draft"):  # bringing archived products back counts against the plan
+        restoring = sum(1 for p in products if p.status == ProductStatus.archived)
+        if restoring:
+            await plans.ensure_room(db, ctx.tenant, "products", restoring)
     skipped = 0
     for p in products:
         if body.action == "delete":
@@ -99,6 +104,8 @@ def _reserved(p: Product) -> int:
 @router.post("/products", response_model=ProductOut, status_code=201)
 async def create_product(body: ProductCreate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
     media.check_own_media(ctx.tenant.id, body.images)
+    if body.status != ProductStatus.archived:
+        await plans.ensure_room(db, ctx.tenant, "products")
     return ProductOut.from_product(await svc.create_product(db, body))
 
 
@@ -112,6 +119,8 @@ async def update_product(
     pid: UUID, body: ProductUpdate, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)
 ):
     p = await _product(db, pid)
+    if p.status == ProductStatus.archived and body.status not in (None, ProductStatus.archived):
+        await plans.ensure_room(db, ctx.tenant, "products")
     if body.images is not None:
         media.check_own_media(ctx.tenant.id, body.images)
     p = await svc.update_product(db, p, body)
@@ -171,18 +180,45 @@ async def set_stock(
 
 @router.get("/collections", response_model=list[CollectionOut])
 async def list_collections(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
-    return (await db.execute(select(Collection).order_by(Collection.title))).scalars().all()
+    counts = await _collection_counts(db)
+    return [_collection_out(c, counts) for c in (await db.execute(select(Collection).order_by(Collection.title))).scalars()]
+
+
+async def _collection_counts(db: AsyncSession, cid: UUID | None = None) -> dict:
+    """collection id → (products not archived, published products)."""
+    q = (select(ProductCollection.collection_id, func.count(), func.count().filter(Product.status == ProductStatus.published))
+         .join(Product, Product.id == ProductCollection.product_id).where(Product.status != ProductStatus.archived)
+         .group_by(ProductCollection.collection_id))
+    if cid:
+        q = q.where(ProductCollection.collection_id == cid)
+    return {c: (n, pub) for c, n, pub in (await db.execute(q)).all()}
+
+
+def _collection_out(c: Collection, counts: dict) -> CollectionOut:
+    # built by hand: the model's `products` is a relationship, the schema's is a count
+    n, pub = counts.get(c.id, (0, 0))
+    return CollectionOut(id=c.id, title=c.title, slug=c.slug, products=n, published=pub)
 
 
 @router.post("/collections", response_model=CollectionOut, status_code=201)
-async def create_collection(body: CollectionIn, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
+async def create_collection(body: CollectionIn, ctx: StoreContext = Depends(MANAGE), _: StoreContext = Depends(plans.require_feature("collections")), db: AsyncSession = Depends(get_db)):
     c = Collection(title=body.title, slug=body.slug or await svc.unique_slug(db, Collection, body.title))
     db.add(c)
     try:
         await db.flush()
     except IntegrityError as e:
         raise HTTPException(409, "Collection slug exists") from e
-    return c
+    return _collection_out(c, {})
+
+
+@router.patch("/collections/{cid}", response_model=CollectionOut)
+async def rename_collection(cid: UUID, body: CollectionPatch, ctx: StoreContext = Depends(MANAGE), db: AsyncSession = Depends(get_db)):
+    """Rename keeps the slug, so storefront links to the category keep working."""
+    c = await db.get(Collection, cid)
+    if not c:
+        raise HTTPException(404, "Category not found")
+    c.title = body.title.strip()
+    return _collection_out(c, await _collection_counts(db, c.id))
 
 
 @router.delete("/collections/{cid}", status_code=204)
