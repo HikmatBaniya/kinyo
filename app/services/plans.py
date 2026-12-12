@@ -15,7 +15,7 @@ from app.core.database import get_db
 from app.models import Invitation, InviteStatus, Membership, Plan, Product, ProductStatus, Tenant
 
 FEATURES: dict[str, dict] = {
-    "analytics_full": {"label": "Full analytics", "description": "Analytics older than the last 30 days: 90 days, last month, this year and longer ranges."},
+    "analytics_full": {"label": "Full analytics", "description": "Older analytics (90 days, last month, this year) and sales by province, district and city on a map of Nepal."},
     "exports": {"label": "Excel exports", "description": "Download orders, customers and analytics as spreadsheets."},
     "custom_design": {"label": "Advanced design", "description": "Fine-tune fonts, corners, spacing and section styles beyond the template."},
     "collections": {"label": "Categories", "description": "Create categories to group products and let customers filter by them."},

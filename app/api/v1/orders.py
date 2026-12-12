@@ -148,6 +148,18 @@ async def store_analytics(
     return await analytics.build(db, days, date_from, date_to)
 
 
+@router.get("/analytics/locations")
+async def analytics_locations(
+    days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
+    ctx: StoreContext = Depends(require_roles(Role.owner, Role.manager)), db: AsyncSession = Depends(get_db),
+    _: StoreContext = Depends(plans.require_feature("analytics_full")),
+):
+    """Sales by province, district and city of Nepal. Part of Full analytics."""
+    if date_from and date_to and (date_to - date_from).days > 366:
+        raise HTTPException(422, "Pick a range of a year or less")
+    return await analytics.locations(db, days, date_from, date_to)
+
+
 @router.get("/analytics/export")
 async def export_analytics(
     days: int = Query(30, ge=1, le=366), date_from: date | None = None, date_to: date | None = None,
