@@ -31,6 +31,26 @@ class UserOut(ORM):
     email: EmailStr
     full_name: str
     is_platform_admin: bool
+    avatar_url: str | None = None
+    has_password: bool = True  # False for accounts made with Google that never set one
+    google_linked: bool = False
+    password_changed_at: datetime | None = None
+    created_at: datetime | None = None
+
+    @classmethod
+    def of(cls, u) -> "UserOut":
+        return cls(id=u.id, email=u.email, full_name=u.full_name, is_platform_admin=u.is_platform_admin, avatar_url=u.avatar_url,
+                   has_password=u.password_hash is not None, google_linked=u.google_sub is not None,
+                   password_changed_at=u.password_changed_at, created_at=u.created_at)
+
+
+class ProfileIn(BaseModel):
+    full_name: str = Field(min_length=1, max_length=120)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str | None = Field(None, max_length=128)  # not needed when setting a first password
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class TokenOut(BaseModel):

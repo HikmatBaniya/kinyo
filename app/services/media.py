@@ -21,9 +21,11 @@ def media_root() -> Path:
     return p
 
 
-async def save_image(tenant_id: UUID, file: UploadFile) -> str:
+async def save_image(tenant_id: UUID | str, file: UploadFile, square: int | None = None) -> str:
     """Validates by decoding (not by trusting the filename or content type), strips metadata,
-    resizes, re-encodes to WebP and returns the public path `/media/<tenant>/<name>.webp`."""
+    resizes, re-encodes to WebP and returns the public path `/media/<folder>/<name>.webp`.
+    `tenant_id` is the folder: a store id, or "users/<id>" for profile photos.
+    `square`: crop to the centre square and size it to this many pixels (profile photos)."""
     limit = get_settings().max_upload_mb * 1024 * 1024
     raw = await file.read(limit + 1)
     if len(raw) > limit:
@@ -33,7 +35,10 @@ async def save_image(tenant_id: UUID, file: UploadFile) -> str:
         if img.format not in {"JPEG", "PNG", "WEBP"}:
             raise ValueError
         img = ImageOps.exif_transpose(img)  # respect phone orientation, then metadata is dropped on save
-        img.thumbnail((MAX_SIDE, MAX_SIDE))
+        if square:
+            img = ImageOps.fit(img, (square, square), Image.Resampling.LANCZOS)
+        else:
+            img.thumbnail((MAX_SIDE, MAX_SIDE))
         if img.mode not in ("RGB", "RGBA"):
             img = img.convert("RGBA" if "transparency" in img.info else "RGB")
     except (UnidentifiedImageError, ValueError, OSError, Image.DecompressionBombError) as e:
@@ -110,3 +115,4 @@ async def delete_store_media(tenant_id: UUID) -> None:
                     break
     except (httpx.HTTPError, ValueError):
         pass
+

@@ -39,6 +39,10 @@ class User(IdMixin, TimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(120))
     is_platform_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    avatar_url: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    # Bumped on password change: every token issued before then stops working.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Plan(IdMixin, TimestampMixin, Base):
