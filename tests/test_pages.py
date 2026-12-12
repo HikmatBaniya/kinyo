@@ -61,3 +61,19 @@ async def test_site_editor_is_premium(client):
     assert r.status_code == 200 and r.json()["can_edit"] is False
     r = await client.put("/v1/store/pages/home", json={"doc": {"sections": [{"id": "p", "type": "products"}]}, "base_version": 0}, headers=s.h)
     assert r.status_code == 402 and r.json()["detail"]["feature"] == "site_editor"
+
+
+async def test_preview_token_shows_the_draft_only_for_its_store(client, seller_a, seller_b, admin_token):
+    await activate(client, admin_token, seller_a)
+    await activate(client, admin_token, seller_b)
+    doc = {"sections": [{"id": "products", "type": "products"}, {"id": "hero", "type": "banner"}]}
+    assert (await client.put("/v1/store/pages/home", json={"doc": doc, "base_version": 0}, headers=seller_a.h)).status_code == 200
+    tok = (await client.post("/v1/store/pages/preview-token", headers=seller_a.h)).json()["token"]
+    a, b = {"X-Store-Slug": seller_a.store["slug"]}, {"X-Store-Slug": seller_b.store["slug"]}
+    first = lambda r: r.json()["sections"][0]["id"]  # noqa: E731
+    assert first(await client.get("/v1/public/pages/home", headers=a)) == "banner"  # customers: still the published page
+    assert first(await client.get("/v1/public/pages/home", headers={**a, "X-Page-Draft": tok})) == "products"  # the editor: the draft
+    assert first(await client.get("/v1/public/pages/home", headers={**b, "X-Page-Draft": tok})) == "banner"  # another store ignores it
+    assert first(await client.get("/v1/public/pages/home", headers={**a, "X-Page-Draft": "nonsense"})) == "banner"
+    access = seller_a.h["Authorization"].split()[1]
+    assert first(await client.get("/v1/public/pages/home", headers={**a, "X-Page-Draft": access})) == "banner"  # a sign-in token isn't a preview token

@@ -1,10 +1,11 @@
 """Site editor pages. Reading is open to the store's team; saving and publishing need the
 site_editor feature and the owner or manager role."""
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Header, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, require_roles, store_context, storefront_tenant
 from app.core.database import get_db
+from app.core.security import PREVIEW_MINUTES, create_preview_token, read_preview_token
 from app.models import Role, Tenant
 from app.schemas.pages import PageDoc, PageOut, PagePublishIn, PageSaveIn
 from app.services import media, plans
@@ -47,7 +48,19 @@ async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext 
     return await _out(db, ctx, kind)
 
 
+@router.post("/store/pages/preview-token")
+async def preview_token(ctx: StoreContext = Depends(store_context)):
+    """A short-lived link token so the editor's preview frame shows unpublished changes."""
+    return {"token": create_preview_token(ctx.tenant.id), "expires_in": PREVIEW_MINUTES * 60}
+
+
 @router.get("/public/pages/{kind}", response_model=PageDoc)
-async def storefront_page(kind: str = KIND, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
-    """The published page for customers, or the theme-based default."""
+async def storefront_page(
+    kind: str = KIND, x_page_draft: str | None = Header(None),
+    t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db),
+):
+    """The published page for customers, or the theme-based default. With a valid preview token
+    for this same store, the unpublished draft instead (the editor's preview)."""
+    if x_page_draft and read_preview_token(x_page_draft) == t.id:
+        return await svc.draft_doc(db, t.id, kind)
     return await svc.published_doc(db, t.id, kind)

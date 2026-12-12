@@ -70,3 +70,23 @@ def read_reset_token(token: str) -> tuple[UUID, str] | None:
 def reset_token_matches(fp: str, password_hash: str | None, version: int) -> bool:
     import hmac
     return hmac.compare_digest(fp, _reset_fingerprint(password_hash, version))
+
+
+# ---- site editor draft previews ----
+PREVIEW_MINUTES = 120
+
+
+def create_preview_token(tenant_id: UUID) -> str:
+    """Lets the editor's preview frame see this store's unpublished pages, for a couple of hours."""
+    s = get_settings()
+    exp = datetime.now(timezone.utc) + timedelta(minutes=PREVIEW_MINUTES)
+    return jwt.encode({"sub": str(tenant_id), "purpose": "page_draft", "exp": exp}, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def read_preview_token(token: str) -> UUID | None:
+    s = get_settings()
+    try:
+        data = jwt.decode(token, s.jwt_secret, algorithms=[s.jwt_algorithm])
+        return UUID(data["sub"]) if data.get("purpose") == "page_draft" else None
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
+        return None

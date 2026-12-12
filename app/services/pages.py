@@ -37,6 +37,17 @@ async def published_doc(db: AsyncSession, tenant_id: UUID, kind: str) -> PageDoc
     return default_doc(kind)
 
 
+async def draft_doc(db: AsyncSession, tenant_id: UUID, kind: str) -> PageDoc:
+    """The editor's working copy: the draft if there is one, else what customers see."""
+    row = await get_row(db, tenant_id, kind)
+    if row:
+        try:
+            return PageDoc.model_validate(row.draft).check_for(kind)
+        except ValueError:
+            pass
+    return await published_doc(db, tenant_id, kind)
+
+
 def _validate(doc: PageDoc, kind: str) -> PageDoc:
     try:
         return doc.check_for(kind)
