@@ -1,0 +1,53 @@
+"""Site editor pages. Reading is open to the store's team; saving and publishing need the
+site_editor feature and the owner or manager role."""
+from fastapi import APIRouter, Depends, Path
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import StoreContext, require_roles, store_context, storefront_tenant
+from app.core.database import get_db
+from app.models import Role, Tenant
+from app.schemas.pages import PageDoc, PageOut, PagePublishIn, PageSaveIn
+from app.services import media, plans
+from app.services import pages as svc
+
+router = APIRouter(tags=["pages"])
+KIND = Path(pattern="^(layout|home)$")
+MANAGE = (Role.owner, Role.manager)
+
+
+async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
+    row = await svc.get_row(db, ctx.tenant.id, kind)
+    eff = await plans.effective(db, ctx.tenant)
+    published = await svc.published_doc(db, ctx.tenant.id, kind)
+    draft = PageDoc.model_validate(row.draft) if row else published
+    return PageOut(
+        kind=kind, draft=draft, published=published, version=row.version if row else 0,
+        published_at=row.published_at.isoformat() if row and row.published_at else None,
+        customized=bool(row and row.published), can_edit=eff.features.get("site_editor", False) and ctx.role in MANAGE,
+    )
+
+
+@router.get("/store/pages/{kind}", response_model=PageOut)
+async def get_page(kind: str = KIND, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    return await _out(db, ctx, kind)
+
+
+@router.put("/store/pages/{kind}", response_model=PageOut)
+async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    media.check_own_media(ctx.tenant.id, svc.media_urls(body.doc))
+    await svc.save_draft(db, ctx.tenant.id, ctx.user.id, kind, body.doc, body.base_version)
+    return await _out(db, ctx, kind)
+
+
+@router.post("/store/pages/{kind}/publish", response_model=PageOut)
+async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
+    await plans.ensure_feature(db, ctx.tenant, "site_editor")
+    await svc.publish(db, ctx.tenant.id, ctx.user.id, kind, body.base_version)
+    return await _out(db, ctx, kind)
+
+
+@router.get("/public/pages/{kind}", response_model=PageDoc)
+async def storefront_page(kind: str = KIND, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    """The published page for customers, or the theme-based default."""
+    return await svc.published_doc(db, t.id, kind)

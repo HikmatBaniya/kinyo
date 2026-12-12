@@ -20,6 +20,7 @@ FEATURES: dict[str, dict] = {
     "custom_design": {"label": "Advanced design", "description": "Fine-tune fonts, corners, spacing and section styles beyond the template."},
     "collections": {"label": "Categories", "description": "Create categories to group products and let customers filter by them."},
     "free_shipping": {"label": "Free shipping rule", "description": "Offer free shipping above an order amount."},
+    "site_editor": {"label": "Site editor", "description": "Rearrange, restyle, add and hide the sections of your storefront in a visual editor."},
 }
 LIMITS: dict[str, dict] = {
     "products": {"label": "Products", "description": "Products that are not archived."},
