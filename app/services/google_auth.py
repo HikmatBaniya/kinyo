@@ -114,6 +114,9 @@ async def user_for(db: AsyncSession, p: GoogleProfile) -> User:
     if user is None:
         user = (await db.execute(select(User).where(User.email == p.email))).scalar_one_or_none()
         if user is None:
+            from app.services import platform
+            if not await platform.signups_open(db):
+                raise GoogleAuthError("New sign-ups are closed right now. Ask a store owner for an invitation.")
             user = User(email=p.email, full_name=p.name, password_hash=None, google_sub=p.sub)
             db.add(user)
         elif user.google_sub and user.google_sub != p.sub:

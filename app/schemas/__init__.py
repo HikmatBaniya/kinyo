@@ -522,3 +522,16 @@ class StorePlanIn(BaseModel):
     plan_id: UUID | None = None
     expires_at: datetime | None = None
     feature_overrides: dict[str, bool] = {}
+
+
+class AdminUserPatch(BaseModel):
+    is_active: bool | None = None
+    is_platform_admin: bool | None = None
+
+
+class PlatformSettingsIn(BaseModel):
+    signups_open: bool = True
+    auto_approve_stores: bool = True
+    reserved_slugs: list[str] = Field(default_factory=list, max_length=500)
+    announcement: str = Field("", max_length=300)
+    announcement_tone: Literal["info", "warning"] = "info"

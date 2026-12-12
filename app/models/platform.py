@@ -117,3 +117,32 @@ class Invitation(IdMixin, TimestampMixin, TenantOwned, Base):
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     send_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     email_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class AdminAction(IdMixin, Base):
+    """Activity log: one row per change a platform admin makes. Never edited or deleted by the app."""
+    __tablename__ = "kinyo_admin_actions"
+
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("kinyo_users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(120))  # kept so the log still reads after the user is gone
+    action: Mapped[str] = mapped_column(String(60), index=True)  # e.g. store.suspend, plan.update
+    target_type: Mapped[str] = mapped_column(String(20))  # store, plan, user, settings
+    target_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    target_label: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    details: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), index=True)
+
+
+class PlatformSettings(Base):
+    """Single row (id = 1) of platform-wide switches the superadmin controls."""
+    __tablename__ = "kinyo_platform_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    signups_open: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    auto_approve_stores: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    reserved_slugs: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    announcement: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    announcement_tone: Mapped[str] = mapped_column(String(10), default="info", server_default="info")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), onupdate=text("now()"))

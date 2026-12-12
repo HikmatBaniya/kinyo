@@ -14,6 +14,7 @@ from app.models import User
 from app.schemas import LoginIn, RegisterIn, TokenOut, UserOut
 from app.services import google_auth
 from app.services.google_auth import GoogleAuthError
+from app.services import platform
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -21,6 +22,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.post("/register", response_model=TokenOut, status_code=201)
 async def register(body: RegisterIn, db: AsyncSession = Depends(get_db)):
     email = body.email.lower()
+    if not await platform.signups_open(db):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "New sign-ups are closed right now. Ask a store owner for an invitation.")
     if (await db.execute(select(User.id).where(User.email == email))).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "Email already registered")
     user = User(email=email, password_hash=hash_password(body.password), full_name=body.full_name)

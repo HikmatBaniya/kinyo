@@ -54,25 +54,28 @@ async def slug_status(db: AsyncSession, slug: str) -> tuple[bool, str | None, st
     slug = slug.lower()
     if not SLUG_RE.match(slug):
         return False, "Use 3-40 characters: a-z, 0-9 and hyphens, starting and ending with a letter or number", None
-    if slug in RESERVED:
+    from app.services import platform
+    blocked = RESERVED | await platform.reserved(db)
+    if slug in blocked:
         return False, "This address is reserved", None
     taken = lambda s: select(Tenant.id).where(Tenant.slug == s)  # noqa: E731
     if not (await db.execute(taken(slug))).first():
         return True, None, None
     for n in range(2, 50):
         alt = f"{slug[:36]}-{n}"
-        if SLUG_RE.match(alt) and alt not in RESERVED and not (await db.execute(taken(alt))).first():
+        if SLUG_RE.match(alt) and alt not in blocked and not (await db.execute(taken(alt))).first():
             return False, "This address is already taken", alt
     return False, "This address is already taken", None
 
 
 async def create_store(db: AsyncSession, owner_id: UUID, name: str, slug: str) -> Tenant:
+    from app.services import platform
     slug = slug.lower()
-    if not SLUG_RE.match(slug) or slug in RESERVED:
+    if not SLUG_RE.match(slug) or slug in RESERVED or slug in await platform.reserved(db):
         raise HTTPException(422, "Slug must be 3-40 chars of a-z, 0-9 and hyphen, and not reserved")
     if (await db.execute(select(Tenant.id).where(Tenant.slug == slug))).first():
         raise HTTPException(409, "Slug already taken")
-    status = StoreStatus.active if get_settings().auto_approve_stores else StoreStatus.pending
+    status = StoreStatus.active if await platform.auto_approve(db) else StoreStatus.pending
     tenant = Tenant(name=name, slug=slug, status=status)
     db.add(tenant)
     await db.flush()

@@ -108,3 +108,11 @@ async def test_design_overrides_need_premium_but_reset_is_free(client, admin_tok
     r = await client.patch("/v1/store/settings", json={"theme": tuned}, headers=s.h)
     assert r.status_code == 200, (saved, r.text)
     assert (await client.patch("/v1/store/settings", json={"theme": {"template": "market"}}, headers=s.h)).status_code == 200
+
+
+async def test_seller_sees_available_plans(client, admin_token):
+    s = await free_seller(client, admin_token)
+    body = (await client.get("/v1/store/plans", headers=s.h)).json()
+    codes = [p["code"] for p in body["plans"]]
+    assert {"free", "pro", "business"} <= set(codes) and "stores" not in body["plans"][0]
+    assert "exports" in body["catalogue"]["features"]

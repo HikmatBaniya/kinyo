@@ -21,6 +21,7 @@ async def cleanup():
         await db.execute(text(
             "delete from kinyo_tenants where id in (select tenant_id from kinyo_memberships m "
             "join kinyo_users u on u.id=m.user_id where u.email like :p)"), {"p": f"%{DOMAIN}"})
+        await db.execute(text("delete from kinyo_admin_actions where actor_id in (select id from kinyo_users where email like :p)"), {"p": f"%{DOMAIN}"})
         await db.execute(text("delete from kinyo_users where email like :p"), {"p": f"%{DOMAIN}"})
         await db.execute(text("delete from kinyo_plans where code like '%-test'"))
         await db.commit()

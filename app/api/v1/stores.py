@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,10 +11,11 @@ from app.core.security import hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, DesignOverrides, PlanIn, PlanPatch, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
 from app.services import media
 from app.services import plans
+from app.services import platform
 from app.services import platform_stats
 from app.services import team as team_svc
 from app.services import tenants as svc
@@ -53,6 +54,14 @@ async def my_stores(user: User = Depends(current_user), db: AsyncSession = Depen
 async def store_plan(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """The store's plan, what it includes and how much of each limit is used."""
     return await plans.summary(db, ctx.tenant)
+
+
+@router.get("/store/plans")
+async def store_plans(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
+    """Plans a seller can compare on the billing page: the ones the superadmin made available."""
+    rows = (await db.execute(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.sort, Plan.price_monthly))).scalars().all()
+    return {"catalogue": plans.catalogue(), "plans": [
+        {k: v for k, v in _plan_out(p).items() if k not in ("stores", "is_active", "sort")} for p in rows]}
 
 
 @router.get("/store", response_model=StoreOut)
@@ -267,27 +276,29 @@ async def admin_list(
     return (await db.execute(q)).scalars().all()
 
 
-async def _set_status(db: AsyncSession, store_id: UUID, new: StoreStatus) -> Tenant:
+async def _set_status(db: AsyncSession, store_id: UUID, new: StoreStatus, actor: User, action: str) -> Tenant:
     t = await db.get(Tenant, store_id)
     if not t:
         raise HTTPException(404, "Store not found")
+    if t.status != new:
+        await platform.log(db, actor, f"store.{action}", "store", t.id, t.name, before=t.status.value)
     t.status = new
     return t
 
 
 @admin.post("/stores/{store_id}/approve", response_model=StoreOut)
-async def approve(store_id: UUID, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
-    return await _set_status(db, store_id, StoreStatus.active)
+async def approve(store_id: UUID, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    return await _set_status(db, store_id, StoreStatus.active, me, "approve")
 
 
 @admin.post("/stores/{store_id}/suspend", response_model=StoreOut)
-async def suspend(store_id: UUID, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
-    return await _set_status(db, store_id, StoreStatus.suspended)
+async def suspend(store_id: UUID, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    return await _set_status(db, store_id, StoreStatus.suspended, me, "suspend")
 
 
 @admin.post("/stores/{store_id}/reinstate", response_model=StoreOut)
-async def reinstate(store_id: UUID, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
-    return await _set_status(db, store_id, StoreStatus.active)
+async def reinstate(store_id: UUID, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    return await _set_status(db, store_id, StoreStatus.active, me, "reinstate")
 
 
 # plans
@@ -323,7 +334,7 @@ async def admin_plans(_: User = Depends(platform_admin), db: AsyncSession = Depe
 
 
 @admin.post("/plans", status_code=201)
-async def admin_create_plan(body: PlanIn, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+async def admin_create_plan(body: PlanIn, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
     _check_keys(body.limits, body.features)
     if (await db.execute(select(Plan.id).where(Plan.code == body.code))).first():
         raise HTTPException(409, "A plan with this code already exists")
@@ -332,11 +343,12 @@ async def admin_create_plan(body: PlanIn, _: User = Depends(platform_admin), db:
     await db.flush()
     if body.is_default:
         await _make_default(db, p)
+    await platform.log(db, me, "plan.create", "plan", p.id, p.name, price=float(p.price_monthly))
     return _plan_out(p)
 
 
 @admin.patch("/plans/{plan_id}")
-async def admin_update_plan(plan_id: UUID, body: PlanPatch, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+async def admin_update_plan(plan_id: UUID, body: PlanPatch, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
     p = await db.get(Plan, plan_id)
     if not p:
         raise HTTPException(404, "Plan not found")
@@ -351,11 +363,12 @@ async def admin_update_plan(plan_id: UUID, body: PlanPatch, _: User = Depends(pl
             setattr(p, k, v)
     if data.get("is_default"):
         await _make_default(db, p)
+    await platform.log(db, me, "plan.update", "plan", p.id, p.name, changed=sorted(data))
     return _plan_out(p)
 
 
 @admin.put("/stores/{store_id}/plan")
-async def admin_set_store_plan(store_id: UUID, body: StorePlanIn, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+async def admin_set_store_plan(store_id: UUID, body: StorePlanIn, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
     """Move a store to a plan, optionally until a date, with per-store feature exceptions."""
     t = await db.get(Tenant, store_id)
     if not t:
@@ -365,5 +378,84 @@ async def admin_set_store_plan(store_id: UUID, body: StorePlanIn, _: User = Depe
     _check_keys(None, body.feature_overrides)
     t.plan_id, t.plan_expires_at, t.feature_overrides = body.plan_id, body.expires_at, body.feature_overrides
     await db.flush()
+    name = (await plans.effective(db, t)).plan.name
+    await platform.log(db, me, "store.plan", "store", t.id, t.name, plan=name,
+                       expires_at=body.expires_at.isoformat() if body.expires_at else None, overrides=body.feature_overrides)
     await set_tenant(db, t.id)  # usage counts below are this store's
     return await plans.summary(db, t)
+
+
+# users
+@admin.get("/users")
+async def admin_users(q: str = "", me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    """Everyone with a Kinyo account and the stores they belong to (newest first, at most 500)."""
+    stmt = select(User).order_by(User.created_at.desc()).limit(500)
+    if q.strip():
+        term = f"%{q.strip().lower()}%"
+        stmt = stmt.where(or_(func.lower(User.email).like(term), func.lower(User.full_name).like(term)))
+    users = (await db.execute(stmt)).scalars().all()
+    async with bypass_rls(db):
+        rows = (await db.execute(
+            select(Membership.user_id, Tenant.id, Tenant.name, Membership.role)
+            .join(Tenant, Tenant.id == Membership.tenant_id).where(Membership.user_id.in_([u.id for u in users]))
+        )).all() if users else []
+    stores: dict = {}
+    for uid, tid, name, role in rows:
+        stores.setdefault(uid, []).append({"id": str(tid), "name": name, "role": role.value})
+    return [{"id": str(u.id), "email": u.email, "full_name": u.full_name, "is_active": u.is_active,
+             "is_platform_admin": u.is_platform_admin, "created_at": u.created_at.isoformat(),
+             "sign_in": "google" if u.google_sub and not u.password_hash else "password+google" if u.google_sub else "password",
+             "stores": stores.get(u.id, []), "is_me": u.id == me.id} for u in users]
+
+
+@admin.patch("/users/{user_id}")
+async def admin_update_user(user_id: UUID, body: AdminUserPatch, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    """Deactivate or reactivate an account, or make someone a platform admin. Not on your own account."""
+    u = await db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "User not found")
+    if u.id == me.id:
+        raise HTTPException(422, "You can't change your own account here")
+    for field, (on, off) in {"is_active": ("user.activate", "user.deactivate"),
+                             "is_platform_admin": ("user.make_admin", "user.remove_admin")}.items():
+        v = getattr(body, field)
+        if v is not None and v != getattr(u, field):
+            setattr(u, field, v)
+            await platform.log(db, me, on if v else off, "user", u.id, f"{u.full_name} <{u.email}>")
+    return {"id": str(u.id), "is_active": u.is_active, "is_platform_admin": u.is_platform_admin}
+
+
+# platform settings
+@admin.get("/settings")
+async def admin_settings(_: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    return platform.settings_out(await platform.settings(db))
+
+
+@admin.put("/settings")
+async def admin_save_settings(body: PlatformSettingsIn, me: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    s = await platform.settings(db)
+    before = platform.settings_out(s)
+    data = body.model_dump()
+    data["reserved_slugs"] = sorted({x.strip().lower() for x in body.reserved_slugs if x.strip()})
+    for k, v in data.items():
+        setattr(s, k, v)
+    changed = sorted(k for k, v in platform.settings_out(s).items() if before[k] != v)
+    if changed:
+        await platform.log(db, me, "settings.update", "settings", None, "Platform settings", changed=changed)
+    return platform.settings_out(s)
+
+
+@admin.get("/activity")
+async def admin_activity(
+    target_id: str | None = None, kind: str | None = None, limit: int = 50, before: datetime | None = None,
+    _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db),
+):
+    """The activity log, newest first. Page with `before` = the last row's created_at."""
+    return await platform.activity(db, target_id, kind, min(max(limit, 1), 200), before)
+
+
+# shown to every signed-in seller
+@router.get("/announcement")
+async def announcement(_: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    s = await platform.settings(db)
+    return {"text": s.announcement, "tone": s.announcement_tone} if s.announcement.strip() else None
