@@ -404,10 +404,20 @@ class CollectionIn(BaseModel):
     slug: str | None = None
 
 
-class CollectionOut(ORM):
+class PublicCollectionOut(ORM):
+    """A category as the storefront shows it: no counts."""
     id: UUID
     title: str
     slug: str
+
+
+class CollectionOut(PublicCollectionOut):
+    products: int = 0  # products in it that aren't archived
+    published: int = 0  # of those, the ones customers can see
+
+
+class CollectionPatch(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 # cart & orders

@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.tenancy import bypass_rls
 from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
-from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, CollectionOut, FacetsOut, OrderOut, ProductOut, PublicStore
+from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore
 from app.services import catalog as catalog_svc
 from app.services import commerce
 from app.services import tenants as tenant_svc
@@ -66,9 +66,10 @@ async def product(slug: str, t: Tenant = Depends(storefront_tenant), db: AsyncSe
     return ProductOut.from_product(p, private=False)
 
 
-@router.get("/collections", response_model=list[CollectionOut])
+@router.get("/collections", response_model=list[PublicCollectionOut])
 async def collections(t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
-    return (await db.execute(select(Collection).order_by(Collection.title))).scalars().all()
+    rows = (await db.execute(select(Collection).order_by(Collection.title))).scalars().all()
+    return [PublicCollectionOut(id=c.id, title=c.title, slug=c.slug) for c in rows]
 
 
 # ---- cart & checkout (guest carts are identified by an unguessable token) ----
