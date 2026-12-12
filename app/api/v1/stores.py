@@ -8,12 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
 from app.core.database import get_db
 from app.core.security import hash_password
-from app.core.tenancy import bypass_rls
+from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Role, StoreStatus, Tenant, User
 from app.schemas import (
     AddMemberOut, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
 )
 from app.services import media
+from app.services import platform_stats
 from app.services import team as team_svc
 from app.services import tenants as svc
 
@@ -209,6 +210,34 @@ async def remove_member(user_id: UUID, ctx: StoreContext = Depends(store_context
 
 # platform administration
 admin = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@admin.get("/overview")
+async def admin_overview(days: int = 30, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    """Sales, stores and sellers across the whole platform."""
+    if days not in (7, 30, 90, 365):
+        raise HTTPException(422, "days must be 7, 30, 90 or 365")
+    async with bypass_rls(db):
+        return await platform_stats.build(db, days)
+
+
+@admin.get("/stores/table")
+async def admin_store_table(_: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    """Every store with its owner, size and sales, for the admin stores table."""
+    async with bypass_rls(db):
+        return await platform_stats.store_table(db)
+
+
+@admin.get("/stores/{store_id}/detail")
+async def admin_store_detail(store_id: UUID, days: int = 30, _: User = Depends(platform_admin), db: AsyncSession = Depends(get_db)):
+    """One store's stats, team and recent orders, read-only."""
+    if days not in (7, 30, 90, 365):
+        raise HTTPException(422, "days must be 7, 30, 90 or 365")
+    t = await db.get(Tenant, store_id)
+    if not t:
+        raise HTTPException(404, "Store not found")
+    await set_tenant(db, t.id)  # scope every query below to this one store
+    return await platform_stats.store_detail(db, t, days)
 
 
 @admin.get("/stores", response_model=list[StoreOut])
