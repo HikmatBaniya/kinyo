@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -37,6 +38,16 @@ class Settings(BaseSettings):
     # Dashboard address used in email links, e.g. http://app.localhost:3000 or https://kinyo.example/app
     dashboard_url: str = "http://app.localhost:3000"
     invite_days: int = 7
+
+    # Payment credentials are read only by the API process. Never expose these values to the client.
+    khalti_secret_key: str = ""
+    khalti_public_key: str = ""
+    khalti_base_url: str = "https://dev.khalti.com/api/v2"
+    esewa_product_code: str = ""
+    esewa_secret_key: str = ""
+    esewa_form_url: str = "https://rc-epay.esewa.com.np/api/epay/main/v2/form"
+    esewa_status_url: str = "https://rc.esewa.com.np/api/epay/transaction/status/"
+    payment_api_url: str = Field(default="http://localhost:8765", validation_alias=AliasChoices("PAYMENT_API_URL", "API_URL"))
 
     @property
     def google_enabled(self) -> bool:

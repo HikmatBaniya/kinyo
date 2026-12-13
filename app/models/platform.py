@@ -149,4 +149,7 @@ class PlatformSettings(Base):
     reserved_slugs: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     announcement: Mapped[str] = mapped_column(String(300), default="", server_default="")
     announcement_tone: Mapped[str] = mapped_column(String(10), default="info", server_default="info")
+    payments_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    khalti_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    esewa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), onupdate=text("now()"))

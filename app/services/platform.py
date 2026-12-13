@@ -30,7 +30,8 @@ async def signups_open(db: AsyncSession) -> bool:
 
 def settings_out(s: PlatformSettings) -> dict:
     return {"signups_open": s.signups_open, "auto_approve_stores": s.auto_approve_stores,
-            "reserved_slugs": s.reserved_slugs or [], "announcement": s.announcement, "announcement_tone": s.announcement_tone}
+            "reserved_slugs": s.reserved_slugs or [], "announcement": s.announcement, "announcement_tone": s.announcement_tone,
+            "payments_enabled": s.payments_enabled, "khalti_enabled": s.khalti_enabled, "esewa_enabled": s.esewa_enabled}
 
 
 async def log(db: AsyncSession, actor: User, action: str, target_type: str, target_id=None, label: str = "", **details) -> None:

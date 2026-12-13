@@ -583,3 +583,20 @@ class PlatformSettingsIn(BaseModel):
     reserved_slugs: list[str] = Field(default_factory=list, max_length=500)
     announcement: str = Field("", max_length=300)
     announcement_tone: Literal["info", "warning"] = "info"
+    payments_enabled: bool = False
+    khalti_enabled: bool = False
+    esewa_enabled: bool = False
+
+
+class PaymentStartIn(BaseModel):
+    plan_id: UUID
+    provider: Literal["khalti", "esewa"]
+
+
+class ManualPaymentIn(BaseModel):
+    tenant_id: UUID
+    plan_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    term_months: int = Field(default=1, ge=1, le=24)
+    reference: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{2,159}$")
+    note: str = Field(default="", max_length=300)
