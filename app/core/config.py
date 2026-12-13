@@ -44,8 +44,6 @@ class Settings(BaseSettings):
     invite_days: int = 7
     # Protects the scheduled internal billing reminder endpoint.
     cron_secret: str = ""
-    # Server-side Discord destination shared by this Kinyo deployment.
-    discord_webhook_url: str = ""
 
     # Payment credentials are read only by the API process. Never expose these values to the client.
     khalti_secret_key: str = ""

@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
@@ -187,7 +187,6 @@ class StoreSettings(BaseModel):
     khalti_enabled: bool | None = None
     khalti_public_key: str | None = Field(None, max_length=300)
     khalti_secret_key: str | None = Field(None, max_length=300)
-    discord_enabled: bool | None = None
 
 
 class PaymentSettingsOut(BaseModel):
@@ -197,9 +196,15 @@ class PaymentSettingsOut(BaseModel):
     has_khalti_secret: bool = False
 
 
-class DiscordSettingsOut(BaseModel):
-    configured: bool
-    enabled: bool
+class DiscordChannelsOut(BaseModel):
+    channels: dict[str, bool]
+
+
+DiscordChannel = Literal["basic", "orders", "payments", "system_alerts"]
+
+
+class DiscordWebhookIn(BaseModel):
+    webhook_url: Any = Field(json_schema_extra={"type": "string", "writeOnly": True})
 
 
 class FacetCollection(BaseModel):

@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.core.tenancy import bypass_rls
 from app.models import Membership, Plan, Role, StoreStatus, Tenant, User
 from app.services import email
+from app.services import discord
 
 # Nepal uses a fixed UTC+05:45 offset year-round; no OS timezone database needed.
 NEPAL = timezone(timedelta(hours=5, minutes=45))
@@ -43,7 +44,11 @@ async def send_due(db: AsyncSession) -> dict[str, int]:
                 continue
             key = f"{expiry.isoformat()}:{days}"
             sent = dict(tenant.plan_reminders_sent or {})
-            if key in sent:
+            email_key, discord_key = f"{key}:email", f"{key}:discord"
+            email_already_sent = key in sent or email_key in sent
+            basic_hook = discord.encrypted_webhook(tenant, "basic")
+            discord_already_sent = not basic_hook or discord_key in sent
+            if email_already_sent and discord_already_sent:
                 result["skipped"] += 1
                 continue
             plan = await db.get(Plan, tenant.plan_id)
@@ -57,13 +62,24 @@ async def send_due(db: AsyncSession) -> dict[str, int]:
                 owner.full_name, tenant.name, plan.name,
                 f"{end_date:%B} {end_date.day}, {end_date.year}", days, url,
             )
-            ok, _error = await email.send(owner.email, subject, html_body, text_body)
-            if not ok:
+            email_ok = email_already_sent
+            if not email_already_sent:
+                email_ok, _error = await email.send(owner.email, subject, html_body, text_body)
+            discord_ok = discord_already_sent
+            if basic_hook and not discord_already_sent:
+                discord_ok = await discord.send_basic(
+                    basic_hook, tenant.name, f"Subscription ends in {days} days",
+                    f"The {plan.name} plan ends on {end_date:%B} {end_date.day}, {end_date.year}.",
+                )
+            if not email_ok:
                 result["failed"] += 1
-                continue
-            sent[key] = now.isoformat()
-            tenant.plan_reminders_sent = sent
-            result["sent"] += 1
+            else:
+                result["sent"] += 1
+                sent[email_key] = sent.get(email_key) or now.isoformat()
+            if discord_ok and basic_hook:
+                sent[discord_key] = sent.get(discord_key) or now.isoformat()
+            if email_ok or discord_ok:
+                tenant.plan_reminders_sent = sent
         await db.flush()
 
     return result

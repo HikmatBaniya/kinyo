@@ -120,12 +120,16 @@ async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_t
         try:
             await store_payments.start(db, t, order)
         except Exception:
+            system_hook = discord_svc.encrypted_webhook(t, "system_alerts")
+            if system_hook:
+                await discord_svc.send_system_alert(system_hook, t.name, "Online checkout could not start", f"Khalti checkout failed for order #{order.number}.")
             await db.rollback()
             raise
         cart.status = "converted"
         await db.flush()
-    if t.discord_enabled:
-        background_tasks.add_task(discord_svc.send_new_order, t.name, order.number, str(order.total), order.payment_method)
+    order_hook = discord_svc.encrypted_webhook(t, "orders")
+    if order_hook:
+        background_tasks.add_task(discord_svc.send_order, order_hook, t.name, order.number, str(order.total), order.payment_method)
     return {"number": order.number, "total": order.total, "payment_method": order.payment_method,
             "checkout_url": order.payment_checkout_url}
 
@@ -152,12 +156,18 @@ async def retry_order_payment(number: int, phone: str, t: Tenant = Depends(store
     if order.payment_method != "khalti" or t.payment_mode not in ("khalti", "both") or not t.khalti_enabled:
         raise HTTPException(409, "Khalti payments are not available for this order")
     from app.services import store_payments
-    await store_payments.start(db, t, order)
+    try:
+        await store_payments.start(db, t, order)
+    except HTTPException:
+        system_hook = discord_svc.encrypted_webhook(t, "system_alerts")
+        if system_hook:
+            await discord_svc.send_system_alert(system_hook, t.name, "Online checkout could not start", f"Khalti checkout retry failed for order #{order.number}.")
+        raise
     return {"checkout_url": order.payment_checkout_url}
 
 
 @router.get("/payments/khalti/return")
-async def khalti_return(order: int, store: str, request: Request, db: AsyncSession = Depends(get_db)):
+async def khalti_return(order: int, store: str, request: Request, background_tasks: BackgroundTasks, db: AsyncSession = Depends(get_db)):
     """Khalti browser return: locate the tenant order, verify directly with Khalti, then return to its storefront."""
     from app.services import store_payments
     from fastapi.responses import RedirectResponse
@@ -176,7 +186,10 @@ async def khalti_return(order: int, store: str, request: Request, db: AsyncSessi
     if returned and returned != record.payment_reference:
         raise HTTPException(400, "Payment reference does not match this order")
     try:
-        await store_payments.verify(db, tenant, record)
+        paid = await store_payments.verify(db, tenant, record)
+        payment_hook = discord_svc.encrypted_webhook(tenant, "payments")
+        if paid and payment_hook:
+            background_tasks.add_task(discord_svc.send_payment, payment_hook, tenant.name, record.number, str(record.total))
     except HTTPException:
         pass
     cfg = get_settings()
@@ -194,7 +207,7 @@ async def khalti_return(order: int, store: str, request: Request, db: AsyncSessi
 
 
 @router.get("/orders/{number}", response_model=OrderOut)
-async def track_order(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def track_order(number: int, phone: str, background_tasks: BackgroundTasks, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     """Customers look up an order with its number and the phone used at checkout."""
     order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
     if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
@@ -202,7 +215,10 @@ async def track_order(number: int, phone: str, t: Tenant = Depends(storefront_te
     if order.payment_method == "khalti" and order.payment_status.value != "paid":
         from app.services import store_payments
         try:
-            await store_payments.verify(db, t, order)
+            paid = await store_payments.verify(db, t, order)
+            payment_hook = discord_svc.encrypted_webhook(t, "payments")
+            if paid and payment_hook:
+                background_tasks.add_task(discord_svc.send_payment, payment_hook, t.name, order.number, str(order.total))
         except HTTPException:
             pass
     return order

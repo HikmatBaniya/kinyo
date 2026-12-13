@@ -12,7 +12,7 @@ _hasher = PasswordHasher()
 
 
 def encrypt_payment_secret(secret: str) -> str:
-    """Encrypt a tenant payment secret with a dedicated deployment key."""
+    """Encrypt a tenant-owned payment or integration secret with the deployment key."""
     key = get_settings().payment_secrets_key
     if not get_settings().payment_secrets_key_valid:
         raise ValueError("PAYMENT_SECRETS_KEY must be a valid Fernet key")

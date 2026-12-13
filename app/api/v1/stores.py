@@ -13,7 +13,7 @@ from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordSettingsOut,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordChannelsOut, DiscordWebhookIn, DiscordChannel,
 )
 from app.services import media
 from app.services import plans
@@ -94,25 +94,49 @@ async def payment_settings(ctx: StoreContext = Depends(store_context)):
         has_khalti_secret=bool(ctx.tenant.khalti_secret_encrypted))
 
 
-@router.get("/store/discord-settings", response_model=DiscordSettingsOut)
+@router.get("/store/discord-settings", response_model=DiscordChannelsOut)
 async def discord_settings(ctx: StoreContext = Depends(store_context)):
-    return DiscordSettingsOut(configured=bool(get_settings().discord_webhook_url), enabled=ctx.tenant.discord_enabled)
+    return DiscordChannelsOut(channels={channel: bool(discord_svc.encrypted_webhook(ctx.tenant, channel)) for channel in discord_svc.CHANNELS})
 
 
-@router.post("/store/discord/test")
-async def test_discord(ctx: StoreContext = Depends(OWNER)):
-    if not get_settings().discord_webhook_url:
-        raise HTTPException(503, "Discord webhook is not configured on this Kinyo server")
-    if not await discord_svc.send_test(ctx.tenant.name):
-        raise HTTPException(502, "Discord did not accept the test message. Check the server webhook configuration.")
+@router.put("/store/discord/channels/{channel}")
+async def save_discord_channel(channel: DiscordChannel, body: DiscordWebhookIn, ctx: StoreContext = Depends(OWNER)):
+    if not isinstance(body.webhook_url, str):
+        raise HTTPException(422, "Enter a valid HTTPS Discord webhook URL")
+    webhook_url = body.webhook_url.strip()
+    if len(webhook_url) > 500 or not discord_svc.valid_webhook_url(webhook_url):
+        raise HTTPException(422, "Enter a valid HTTPS Discord webhook URL")
+    try:
+        encrypted = encrypt_payment_secret(webhook_url)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    channels = dict(ctx.tenant.discord_channels or {})
+    channels[channel] = {"webhook_encrypted": encrypted}
+    ctx.tenant.discord_channels = channels
+    return {"configured": True}
+
+
+@router.post("/store/discord/channels/{channel}/test")
+async def test_discord_channel(channel: DiscordChannel, ctx: StoreContext = Depends(OWNER)):
+    webhook_url = discord_svc.encrypted_webhook(ctx.tenant, channel)
+    if not webhook_url:
+        raise HTTPException(404, "Connect a Discord webhook for this channel first")
+    if not await discord_svc.send_test(webhook_url, ctx.tenant.name, channel):
+        raise HTTPException(502, "Discord did not accept the test message. Check the webhook URL and try again.")
     return {"sent": True}
+
+
+@router.delete("/store/discord/channels/{channel}")
+async def remove_discord_channel(channel: DiscordChannel, ctx: StoreContext = Depends(OWNER)):
+    channels = dict(ctx.tenant.discord_channels or {})
+    channels.pop(channel, None)
+    ctx.tenant.discord_channels = channels
+    return {"configured": False}
 
 
 @router.patch("/store/settings", response_model=StoreOut)
 async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
     data = body.model_dump(exclude_unset=True)
-    if body.discord_enabled is True and not get_settings().discord_webhook_url:
-        raise HTTPException(503, "Discord webhook is not configured on this Kinyo server")
     if "khalti_secret_key" in data:
         secret = data.pop("khalti_secret_key")
         if secret:

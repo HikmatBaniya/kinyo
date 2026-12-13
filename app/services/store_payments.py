@@ -6,11 +6,13 @@ from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import decrypt_payment_secret
 from app.models import Order, OrderStatus, PaymentStatus, Tenant
+from app.services import discord as discord_svc
 
 log = logging.getLogger("kinyo.store_payments")
 
@@ -56,11 +58,16 @@ async def start(db: AsyncSession, tenant: Tenant, order: Order) -> None:
     order.payment_checkout_url = result["payment_url"]
 
 
-async def verify(db: AsyncSession, tenant: Tenant, order: Order) -> None:
+async def verify(db: AsyncSession, tenant: Tenant, order: Order) -> bool:
+    # Payment callbacks and order tracking may verify the same order concurrently.
+    # Lock and refresh it so only the first successful transition emits a Discord alert.
+    await db.execute(
+        select(Order).where(Order.id == order.id).with_for_update().execution_options(populate_existing=True)
+    )
     if order.payment_status == PaymentStatus.paid or not order.payment_reference:
-        return
+        return False
     if not tenant.khalti_secret_encrypted:
-        return
+        return False
     try:
         secret = decrypt_payment_secret(tenant.khalti_secret_encrypted)
         async with httpx.AsyncClient(timeout=15) as client:
@@ -71,6 +78,9 @@ async def verify(db: AsyncSession, tenant: Tenant, order: Order) -> None:
         result = response.json()
     except Exception as exc:
         log.warning("Store Khalti verification failed tenant=%s order=%s type=%s", tenant.id, order.number, type(exc).__name__)
+        system_hook = discord_svc.encrypted_webhook(tenant, "system_alerts")
+        if system_hook:
+            await discord_svc.send_system_alert(system_hook, tenant.name, "Payment status could not be checked", f"Khalti verification failed for order #{order.number}; retry the status check.")
         raise HTTPException(503, "Payment status could not be checked yet") from exc
     if result.get("pidx") != order.payment_reference or int(result.get("total_amount", -1)) != _paisa(order.total):
         raise HTTPException(409, "Khalti returned a different order or amount")
@@ -81,7 +91,9 @@ async def verify(db: AsyncSession, tenant: Tenant, order: Order) -> None:
         order.payment_status = PaymentStatus.paid
         order.payment_checkout_url = None
         await db.flush()
+        return True
     elif status in ("expired", "user canceled", "user cancelled", "cancelled", "canceled", "refunded") or result.get("refunded", False):
         # A cancelled attempt remains an unpaid order and can be retried safely.
         order.payment_checkout_url = None
         await db.flush()
+    return False
