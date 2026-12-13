@@ -1,6 +1,5 @@
 """Scheduled owner emails for subscription expiry."""
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +9,8 @@ from app.core.tenancy import bypass_rls
 from app.models import Membership, Plan, Role, StoreStatus, Tenant, User
 from app.services import email
 
-NEPAL = ZoneInfo("Asia/Kathmandu")
+# Nepal uses a fixed UTC+05:45 offset year-round; no OS timezone database needed.
+NEPAL = timezone(timedelta(hours=5, minutes=45))
 REMINDER_DAYS = (30, 7, 1)
 
 
