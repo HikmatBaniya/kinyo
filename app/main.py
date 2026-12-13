@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.v1 import auth, catalog, customers, invitations, orders, pages, payment_routes, storefront, stores
+from app.api.v1 import auth, catalog, coupons, customers, invitations, orders, pages, payment_routes, storefront, stores
 from app.core.config import get_settings
 from app.services.media import media_root
 from app.services import redis_cache
@@ -42,7 +42,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],  # lets the dashboard name downloaded exports
 )
 
-for r in (auth.router, invitations.router, stores.router, stores.internal, stores.admin, payment_routes.router, catalog.router, customers.router, orders.router, storefront.router, pages.router):
+for r in (auth.router, invitations.router, stores.router, stores.internal, stores.admin, payment_routes.router, catalog.router, coupons.router, customers.router, orders.router, storefront.router, pages.router):
     app.include_router(r, prefix="/v1")
 
 

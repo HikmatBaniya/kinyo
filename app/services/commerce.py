@@ -12,6 +12,7 @@ from app.models import (
     Product, ProductStatus, ProductVariant, Tenant,
 )
 from app.schemas import CartLine, CartOut, CheckoutIn
+from app.services import coupons
 
 MAX_QTY = 99
 UNTRACKED_CAP = 99
@@ -43,10 +44,12 @@ def available(v: ProductVariant) -> int | None:
     return max(inv.on_hand - inv.reserved, 0)
 
 
-def shipping_for(tenant: Tenant, subtotal: Decimal) -> Decimal:
+def shipping_for(tenant: Tenant, subtotal: Decimal, discount: Decimal = Decimal("0")) -> Decimal:
+    """Delivery is charged on any non-empty cart, even when a coupon covers every item. Free delivery is
+    judged on what the shopper pays for items, so a coupon can bring a cart back under the threshold."""
     if subtotal <= 0:
         return Decimal("0.00")
-    if tenant.free_shipping_over is not None and subtotal >= tenant.free_shipping_over:
+    if tenant.free_shipping_over is not None and subtotal - discount >= tenant.free_shipping_over:
         return Decimal("0.00")
     return Decimal(tenant.shipping_fee or 0)
 
@@ -77,11 +80,37 @@ async def view(db: AsyncSession, tenant: Tenant, cart: Cart) -> CartOut:
             image=p.images[0] if p.images else None, unit_price=v.price, quantity=item.quantity,
             line_total=total, available=avail, ok=ok,
         ))
-    ship = shipping_for(tenant, subtotal)
+    discount, note, ok = Decimal("0.00"), None, True
+    if cart.coupon_code:
+        c = await coupons.find(db, cart.coupon_code)
+        try:
+            discount = coupons.check(c, subtotal)
+            note = coupons.describe(c)
+        except coupons.CouponError as e:  # kept on the cart so the shopper sees why, and can remove it
+            note, ok = str(e), False
+    ship = shipping_for(tenant, subtotal, discount)
     return CartOut(
-        token=cart.token, lines=lines, subtotal=subtotal, shipping=ship, total=subtotal + ship,
-        free_shipping_over=tenant.free_shipping_over, count=count,
+        token=cart.token, lines=lines, subtotal=subtotal, discount=discount, shipping=ship,
+        total=subtotal - discount + ship, free_shipping_over=tenant.free_shipping_over, count=count,
+        coupon_code=cart.coupon_code, coupon_note=note, coupon_ok=ok,
     )
+
+
+async def apply_coupon(db: AsyncSession, cart: Cart, code: str) -> None:
+    code = coupons.normalize(code)
+    rows = await _rows(db, cart)
+    subtotal = sum((v.price * i.quantity for i, v, _ in rows), Decimal("0")).quantize(Decimal("0.01"))
+    if not rows:
+        raise HTTPException(422, "Add something to your cart first")
+    try:
+        coupons.check(await coupons.find(db, code), subtotal)
+    except coupons.CouponError as e:
+        raise HTTPException(422, str(e))
+    cart.coupon_code = code
+
+
+def remove_coupon(cart: Cart) -> None:
+    cart.coupon_code = None
 
 
 async def set_quantity(db: AsyncSession, cart: Cart, variant_id, qty: int) -> None:
@@ -144,14 +173,24 @@ async def place_order(db: AsyncSession, tenant: Tenant, cart: Cart, form: Checko
         raise HTTPException(409, {"message": "Some items are no longer available in the quantity you chose.", "lines": conflicts})
 
     subtotal = sum((v.price * i.quantity for i, v, _ in rows), Decimal("0")).quantize(Decimal("0.01"))
-    ship = shipping_for(tenant, subtotal)
+    discount, coupon = Decimal("0.00"), None
+    if cart.coupon_code:
+        coupon = await coupons.find(db, cart.coupon_code)
+        try:
+            discount = coupons.check(coupon, subtotal)
+        except coupons.CouponError as e:  # never charge a different price than the shopper last saw
+            raise HTTPException(409, {"message": f"{e}. Remove the code to continue.", "coupon": True})
+        if not await coupons.redeem(db, coupon):
+            raise HTTPException(409, {"message": "That code has been fully used. Remove the code to continue.", "coupon": True})
+    ship = shipping_for(tenant, subtotal, discount)
     number = (await db.execute(
         text("update kinyo_tenants set order_seq = order_seq + 1 where id = :t returning order_seq"), {"t": tenant.id}
     )).scalar_one()
 
     order = Order(
         tenant_id=tenant.id, number=number, customer_name=form.name, phone=form.phone, email=form.email,
-        address=form.address, city=form.city, notes=form.notes, subtotal=subtotal, shipping=ship, total=subtotal + ship,
+        address=form.address, city=form.city, notes=form.notes, subtotal=subtotal, discount=discount,
+        coupon_code=coupon.code if coupon else None, shipping=ship, total=subtotal - discount + ship,
         payment_method=form.payment_method,
     )
     for item, v, p in rows:
@@ -199,6 +238,8 @@ async def change_status(db: AsyncSession, order: Order, new: OrderStatus) -> Ord
                     inv.on_hand = max(inv.on_hand - it.quantity, 0)
     if new == OrderStatus.delivered:
         order.payment_status = PaymentStatus.paid  # cash collected on delivery
+    if new == OrderStatus.cancelled:
+        await coupons.release(db, order.coupon_code)
     order.status = new
     await db.flush()
     return order
