@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     # Dashboard address used in email links, e.g. http://app.localhost:3000 or https://kinyo.example/app
     dashboard_url: str = "http://app.localhost:3000"
     invite_days: int = 7
+    # Protects the scheduled internal billing reminder endpoint.
+    cron_secret: str = ""
 
     # Payment credentials are read only by the API process. Never expose these values to the client.
     khalti_secret_key: str = ""

@@ -20,7 +20,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],  # lets the dashboard name downloaded exports
 )
 
-for r in (auth.router, invitations.router, stores.router, stores.admin, payment_routes.router, catalog.router, customers.router, orders.router, storefront.router, pages.router):
+for r in (auth.router, invitations.router, stores.router, stores.internal, stores.admin, payment_routes.router, catalog.router, customers.router, orders.router, storefront.router, pages.router):
     app.include_router(r, prefix="/v1")
 
 

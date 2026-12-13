@@ -1,12 +1,14 @@
 from datetime import datetime, timedelta
+import hmac
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
 from app.core.database import get_db
+from app.core.config import get_settings
 from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
@@ -18,10 +20,23 @@ from app.services import plans
 from app.services import platform
 from app.services import platform_stats
 from app.services import team as team_svc
+from app.services import billing_reminders
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
+internal = APIRouter(prefix="/internal", tags=["internal"])
 OWNER = require_roles(Role.owner)
+
+
+@internal.get("/billing-reminders")
+async def run_billing_reminders(authorization: str | None = Header(default=None), db: AsyncSession = Depends(get_db)):
+    """Daily scheduler entry point. Requires Authorization: Bearer <CRON_SECRET>."""
+    secret = get_settings().cron_secret
+    if not secret:
+        raise HTTPException(503, "Scheduled billing reminders are not configured")
+    if not authorization or not hmac.compare_digest(authorization, f"Bearer {secret}"):
+        raise HTTPException(401, "Invalid scheduler credentials")
+    return await billing_reminders.send_due(db)
 
 
 @router.post("/stores", response_model=StoreOut, status_code=201)
