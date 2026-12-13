@@ -187,6 +187,7 @@ class StoreSettings(BaseModel):
     khalti_enabled: bool | None = None
     khalti_public_key: str | None = Field(None, max_length=300)
     khalti_secret_key: str | None = Field(None, max_length=300)
+    discord_enabled: bool | None = None
 
 
 class PaymentSettingsOut(BaseModel):
@@ -194,6 +195,11 @@ class PaymentSettingsOut(BaseModel):
     payment_mode: Literal["cod", "khalti", "both"] = "cod"
     khalti_public_key: str | None = None
     has_khalti_secret: bool = False
+
+
+class DiscordSettingsOut(BaseModel):
+    configured: bool
+    enabled: bool
 
 
 class FacetCollection(BaseModel):

@@ -13,7 +13,7 @@ from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordSettingsOut,
 )
 from app.services import media
 from app.services import plans
@@ -21,6 +21,7 @@ from app.services import platform
 from app.services import platform_stats
 from app.services import team as team_svc
 from app.services import billing_reminders
+from app.services import discord as discord_svc
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
@@ -93,9 +94,25 @@ async def payment_settings(ctx: StoreContext = Depends(store_context)):
         has_khalti_secret=bool(ctx.tenant.khalti_secret_encrypted))
 
 
+@router.get("/store/discord-settings", response_model=DiscordSettingsOut)
+async def discord_settings(ctx: StoreContext = Depends(store_context)):
+    return DiscordSettingsOut(configured=bool(get_settings().discord_webhook_url), enabled=ctx.tenant.discord_enabled)
+
+
+@router.post("/store/discord/test")
+async def test_discord(ctx: StoreContext = Depends(OWNER)):
+    if not get_settings().discord_webhook_url:
+        raise HTTPException(503, "Discord webhook is not configured on this Kinyo server")
+    if not await discord_svc.send_test(ctx.tenant.name):
+        raise HTTPException(502, "Discord did not accept the test message. Check the server webhook configuration.")
+    return {"sent": True}
+
+
 @router.patch("/store/settings", response_model=StoreOut)
 async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
     data = body.model_dump(exclude_unset=True)
+    if body.discord_enabled is True and not get_settings().discord_webhook_url:
+        raise HTTPException(503, "Discord webhook is not configured on this Kinyo server")
     if "khalti_secret_key" in data:
         secret = data.pop("khalti_secret_key")
         if secret:

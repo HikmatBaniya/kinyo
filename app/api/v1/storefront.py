@@ -2,7 +2,7 @@ import re
 from decimal import Decimal
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from app.models import Collection, Order, PageView, Product, ProductStatus, Tena
 from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore
 from app.services import catalog as catalog_svc
 from app.services import commerce
+from app.services import discord as discord_svc
 from app.services import pages as pages_svc
 from app.services import tenants as tenant_svc
 
@@ -111,7 +112,7 @@ async def put_item(body: CartItemIn, x_cart_token: str | None = Header(None), t:
 
 
 @router.post("/checkout", status_code=201)
-async def checkout(body: CheckoutIn, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     cart = await _cart(db, x_cart_token)
     order = await commerce.place_order(db, t, cart, body)
     if body.payment_method == "khalti":
@@ -123,6 +124,8 @@ async def checkout(body: CheckoutIn, x_cart_token: str | None = Header(None), t:
             raise
         cart.status = "converted"
         await db.flush()
+    if t.discord_enabled:
+        background_tasks.add_task(discord_svc.send_new_order, t.name, order.number, str(order.total), order.payment_method)
     return {"number": order.number, "total": order.total, "payment_method": order.payment_method,
             "checkout_url": order.payment_checkout_url}
 

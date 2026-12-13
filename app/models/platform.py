@@ -82,6 +82,7 @@ class Tenant(IdMixin, TimestampMixin, Base):
     )
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     plan_reminders_sent: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    discord_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Per-store exceptions set by the superadmin: {"exports": true} turns a feature on whatever the plan says.
     feature_overrides: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     payment_mode: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
