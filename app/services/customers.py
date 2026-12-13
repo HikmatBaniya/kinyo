@@ -35,7 +35,7 @@ def aggregate():
         func.coalesce(func.sum(Order.total).filter(Order.status.in_(OPEN)), 0).label("to_collect"),
         func.min(Order.created_at).label("first_order"),
         func.max(Order.created_at).label("last_order"),
-    ).group_by(KEY).subquery("c")
+    ).group_by(KEY)
 
 
 SEGMENTS = ("repeat", "new", "open", "inactive", "one_time")
@@ -83,35 +83,41 @@ def sort_by(c, sort: str):
 
 
 async def page(db: AsyncSession, *, sort="recent", offset=0, limit=20, segment=None, **filters):
-    c = aggregate()
+    c = aggregate().cte("customer_rows")
     now = datetime.now(UTC)
     base = conditions(c, now=now, **filters)
     conds = base + conditions(c, segment=segment, now=now)
-    total = await db.scalar(select(func.count()).select_from(c).where(*conds))
     rows = (await db.execute(select(c).where(*conds).order_by(*sort_by(c, sort)).offset(offset).limit(limit))).mappings().all()
 
-    # Tab counts honour the search/city/spend filters but not the segment.
-    counts_q = select(func.count(), *[func.count().filter(segment_clause(c, s, now)) for s in SEGMENTS]).select_from(c).where(*base)
-    n, *seg = (await db.execute(counts_q)).one()
-    counts = {"all": n, **dict(zip(SEGMENTS, seg))}
-
-    # Store-wide summary (unfiltered).
-    s = (await db.execute(select(
-        func.count(), func.count().filter(c.c.live_orders >= 2), func.count().filter(c.c.first_order >= now - timedelta(days=NEW_DAYS)),
-        func.coalesce(func.sum(c.c.spent), 0), func.count().filter(c.c.live_orders > 0),
+    # Keep the customers CTE shared while computing all list/header metrics in one DB round trip.
+    base_filter = and_(*base) if base else True
+    list_filter = and_(*conds) if conds else True
+    city_rows = select(c.c.city).where(c.c.city.is_not(None)).group_by(c.c.city) \
+        .order_by(func.count().desc()).limit(50).subquery()
+    stats = (await db.execute(select(
+        func.count().filter(list_filter),
+        func.count().filter(base_filter),
+        *(func.count().filter(and_(base_filter, segment_clause(c, s, now))) for s in SEGMENTS),
+        func.count(),
+        func.count().filter(c.c.live_orders >= 2),
+        func.count().filter(c.c.first_order >= now - timedelta(days=NEW_DAYS)),
+        func.coalesce(func.sum(c.c.spent), 0),
+        func.count().filter(c.c.live_orders > 0),
+        select(func.array_agg(city_rows.c.city)).scalar_subquery(),
     ).select_from(c))).one()
-    buyers = s[4] or 0
+    counts = {"all": int(stats[1] or 0), **{name: int(stats[2 + index] or 0) for index, name in enumerate(SEGMENTS)}}
+    buyers = stats[11] or 0
     summary = {
-        "customers": s[0], "repeat": s[1], "new_30d": s[2],
-        "repeat_rate": round(s[1] / buyers * 100) if buyers else 0,
-        "avg_spent": (Decimal(s[3]) / buyers).quantize(Decimal("0.01")) if buyers else Decimal("0.00"),
+        "customers": stats[7], "repeat": stats[8], "new_30d": stats[9],
+        "repeat_rate": round(stats[8] / buyers * 100) if buyers else 0,
+        "avg_spent": (Decimal(stats[10]) / buyers).quantize(Decimal("0.01")) if buyers else Decimal("0.00"),
     }
-    cities = [r[0] for r in (await db.execute(select(c.c.city).group_by(c.c.city).order_by(func.count().desc()).limit(50))).all() if r[0]]
-    return {"items": [dict(r) for r in rows], "total": total, "counts": counts, "summary": summary, "cities": cities}
+    cities = stats[12] or []
+    return {"items": [dict(r) for r in rows], "total": int(stats[0] or 0), "counts": counts, "summary": summary, "cities": cities}
 
 
 async def detail(db: AsyncSession, key: str):
-    c = aggregate()
+    c = aggregate().subquery("c")
     row = (await db.execute(select(c).where(c.c.key == key))).mappings().first()
     if not row:
         return None

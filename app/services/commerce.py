@@ -1,5 +1,6 @@
 """Cart pricing (proposal 3.4.2) and order placement with stock reservation (3.4.3)."""
 import secrets
+from collections import defaultdict
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -201,3 +202,31 @@ async def change_status(db: AsyncSession, order: Order, new: OrderStatus) -> Ord
     order.status = new
     await db.flush()
     return order
+
+
+async def change_status_many(db: AsyncSession, orders: list[Order], new: OrderStatus) -> tuple[list[int], list[int]]:
+    """Apply a bulk status change with one inventory read and one flush, not one per order."""
+    eligible = [order for order in orders if new in TRANSITIONS[order.status]]
+    skipped = [order.number for order in orders if order not in eligible]
+    release: dict = defaultdict(int)
+    if new in (OrderStatus.cancelled, OrderStatus.delivered):
+        for order in eligible:
+            for item in order.items:
+                if item.variant_id:
+                    release[item.variant_id] += item.quantity
+        if release:
+            inventory = (await db.execute(
+                select(InventoryItem).where(InventoryItem.variant_id.in_(release)).order_by(InventoryItem.id).with_for_update()
+            )).scalars().all()
+            for item in inventory:
+                if item.track_inventory:
+                    quantity = release[item.variant_id]
+                    item.reserved = max(item.reserved - quantity, 0)
+                    if new == OrderStatus.delivered:
+                        item.on_hand = max(item.on_hand - quantity, 0)
+    for order in eligible:
+        if new == OrderStatus.delivered:
+            order.payment_status = PaymentStatus.paid
+        order.status = new
+    await db.flush()
+    return [order.number for order in eligible], skipped

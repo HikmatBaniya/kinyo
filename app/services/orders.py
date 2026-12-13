@@ -72,21 +72,25 @@ def query(sort: str, conds) -> Select:
     return select(Order).where(*conds).order_by(*SORTS.get(sort, SORTS["newest"]))
 
 
-async def summary(db: AsyncSession, conds_without_status) -> dict:
+async def summary(db: AsyncSession, conds_without_status, total_conds=None) -> dict:
     """Counts per status (under the other filters), plus totals for the tabs and the header."""
-    rows = (await db.execute(
-        select(Order.status, func.count(), func.coalesce(func.sum(Order.total), 0))
-        .where(*conds_without_status).group_by(Order.status)
-    )).all()
-    counts = {s.value: 0 for s in OrderStatus}
-    value = {s.value: Decimal(0) for s in OrderStatus}
-    for st, n, total in rows:
-        counts[st.value], value[st.value] = n, Decimal(total)
+    statuses = tuple(OrderStatus)
+    total = select(func.count()).select_from(Order).where(*(total_conds if total_conds is not None else conds_without_status)).scalar_subquery()
+    stats = (await db.execute(select(
+        *(func.count().filter(Order.status == status) for status in statuses),
+        func.coalesce(func.sum(Order.total).filter(Order.status.in_(OPEN)), 0),
+        func.coalesce(func.sum(Order.total).filter(Order.status == OrderStatus.delivered), 0),
+        total,
+    ).where(*conds_without_status))).one()
+    counts = {status.value: int(stats[index] or 0) for index, status in enumerate(statuses)}
     counts["all"] = sum(counts[s.value] for s in OrderStatus)
     counts["open"] = sum(counts[s.value] for s in OPEN)
-    unpaid = await db.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(
-        *conds_without_status, Order.status.in_(OPEN)))
-    return {"counts": counts, "to_collect": Decimal(unpaid), "delivered_value": value["delivered"]}
+    return {
+        "counts": counts,
+        "to_collect": Decimal(stats[len(statuses)] or 0),
+        "delivered_value": Decimal(stats[len(statuses) + 1] or 0),
+        "total": int(stats[len(statuses) + 2] or 0),
+    }
 
 
 async def cities(db: AsyncSession) -> list[str]:
