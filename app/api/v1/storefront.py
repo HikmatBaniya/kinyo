@@ -13,7 +13,7 @@ from app.core.database import get_db
 from app.core.security import read_preview_token
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Collection, InventoryItem, Order, PageView, Product, ProductStatus, ProductVariant, Tenant
-from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore, StorefrontCardOut
+from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, CouponCodeIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore, StorefrontCardOut
 from app.services import catalog as catalog_svc
 from app.services import commerce
 from app.services import discord as discord_svc
@@ -166,6 +166,22 @@ async def put_item(body: CartItemIn, x_cart_token: str | None = Header(None), t:
     return await commerce.view(db, t, cart)
 
 
+@router.put("/cart/coupon", response_model=CartOut)
+async def put_coupon(body: CouponCodeIn, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    cart = await _cart(db, x_cart_token)
+    await commerce.apply_coupon(db, cart, body.code)
+    await db.flush()
+    return await commerce.view(db, t, cart)
+
+
+@router.delete("/cart/coupon", response_model=CartOut)
+async def delete_coupon(x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    cart = await _cart(db, x_cart_token)
+    commerce.remove_coupon(cart)
+    await db.flush()
+    return await commerce.view(db, t, cart)
+
+
 @router.post("/checkout", status_code=201)
 async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     cart = await _cart(db, x_cart_token)
@@ -186,7 +202,7 @@ async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_t
     order_hook = discord_svc.encrypted_webhook(t, "orders")
     if order_hook:
         background_tasks.add_task(discord_svc.send_order, order_hook, t.name, order.number, str(order.total), order.payment_method)
-    return {"number": order.number, "total": order.total, "payment_method": order.payment_method,
+    return {"number": order.number, "total": order.total, "discount": order.discount, "payment_method": order.payment_method,
             "checkout_url": order.payment_checkout_url}
 
 

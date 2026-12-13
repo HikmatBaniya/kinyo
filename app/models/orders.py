@@ -2,7 +2,7 @@ import enum
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -34,6 +34,7 @@ class Cart(IdMixin, TimestampMixin, TenantOwned, Base):
     status: Mapped[CartStatus] = mapped_column(
         Enum(CartStatus, name="kinyo_cart_status"), default=CartStatus.open, server_default="open"
     )
+    coupon_code: Mapped[str | None] = mapped_column(String(32), nullable=True)  # re-checked on every price and at checkout
 
 
 class CartItem(IdMixin, TenantOwned, Base):
@@ -72,6 +73,8 @@ class Order(IdMixin, TimestampMixin, TenantOwned, Base):
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")
     subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     shipping: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    discount: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), server_default="0")
+    coupon_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     payment_method: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
     payment_reference: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True)
@@ -98,6 +101,29 @@ class OrderItem(IdMixin, TenantOwned, Base):
     line_total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
 
     order: Mapped[Order] = relationship(back_populates="items")
+
+
+class Coupon(IdMixin, TimestampMixin, TenantOwned, Base):
+    """A discount code the seller hands out. `percent` takes value % off the subtotal (optionally capped by
+    max_discount); `fixed` takes value rupees off. Shipping is never discounted."""
+
+    __tablename__ = "kinyo_coupons"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code"),
+        CheckConstraint("value > 0", name="value_pos"),
+        CheckConstraint("kind in ('percent', 'fixed')", name="kind_ok"),
+    )
+
+    code: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(8))
+    value: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    max_discount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    min_subtotal: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    usage_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    used_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    starts_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
 class PageView(IdMixin, TenantOwned, Base):

@@ -125,7 +125,7 @@ def workbook(orders: list[Order], store_name: str, filters_text: str) -> bytes:
     ws.title = "Orders"
     cols = [("Order", 9), ("Placed", 18), ("Status", 17), ("Payment", 11), ("Customer", 22), ("Phone", 15),
             ("Email", 26), ("City", 14), ("Address", 34), ("Items", 7), ("Products", 44), ("Subtotal", 13),
-            ("Delivery", 11), ("Total", 13), ("Notes", 30)]
+            ("Delivery", 11), ("Discount", 11), ("Total", 13), ("Coupon", 14), ("Notes", 30)]
     sheet_header(ws, cols, f"{store_name}: orders")
     tz = timedelta(hours=5, minutes=45)
     r = 5
@@ -134,18 +134,18 @@ def workbook(orders: list[Order], store_name: str, filters_text: str) -> bytes:
                 "Paid" if o.payment_status == PaymentStatus.paid else "Unpaid", o.customer_name, o.phone, o.email or "",
                 o.city, o.address, sum(i.quantity for i in o.items),
                 "; ".join(f"{i.quantity} × {i.product_title}" + ("" if i.variant_title == "Default" else f" ({i.variant_title})") for i in o.items),
-                o.subtotal, o.shipping, o.total, o.notes]
+                o.subtotal, o.shipping, o.discount, o.total, o.coupon_code or "", o.notes]
         for i, v in enumerate(vals, 1):
             c = ws.cell(row=r, column=i, value=v)
             c.border = thin
         ws.cell(row=r, column=1).number_format = '"#"0'
         ws.cell(row=r, column=2).number_format = "yyyy-mm-dd hh:mm"
-        for col in (12, 13, 14):
+        for col in (12, 13, 14, 15):
             ws.cell(row=r, column=col).number_format = money
         r += 1
     if orders:
         ws.cell(row=r, column=11, value="Total").font = Font(bold=True)
-        for col in (12, 13, 14):
+        for col in (12, 13, 14, 15):
             L = get_column_letter(col)
             c = ws.cell(row=r, column=col, value=f"=SUM({L}5:{L}{r - 1})")
             c.font, c.number_format = Font(bold=True), money

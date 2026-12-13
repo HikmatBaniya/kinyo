@@ -548,10 +548,18 @@ class CartOut(BaseModel):
     token: str
     lines: list[CartLine]
     subtotal: Decimal
+    discount: Decimal = Decimal("0")
     shipping: Decimal
     total: Decimal
     free_shipping_over: Decimal | None = None
     count: int
+    coupon_code: str | None = None  # the code applied to this cart, if any
+    coupon_note: str | None = None  # what it gives ("10% off"), or why it stopped working
+    coupon_ok: bool = True
+
+
+class CouponCodeIn(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
 
 
 class CheckoutIn(BaseModel):
@@ -595,6 +603,8 @@ class OrderOut(ORM):
     city: str
     notes: str
     subtotal: Decimal
+    discount: Decimal = Decimal("0")
+    coupon_code: str | None = None
     shipping: Decimal
     total: Decimal
     created_at: datetime
