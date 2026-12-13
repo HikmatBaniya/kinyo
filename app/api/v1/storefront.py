@@ -18,6 +18,7 @@ from app.services import commerce
 from app.services import discord as discord_svc
 from app.services import pages as pages_svc
 from app.services import tenants as tenant_svc
+from app.services import redis_cache
 
 router = APIRouter(prefix="/public", tags=["storefront"])
 
@@ -32,13 +33,19 @@ async def resolve(host: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/store", response_model=PublicStore)
 async def store(
-    t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db), x_page_draft: str | None = Header(None),
+    request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db), x_page_draft: str | None = Header(None),
 ):
     """The store with its site styles applied (the editor's draft styles with a valid preview token for this store)."""
     draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
+    cache_key = "store:" + request.url.path
+    cached = await redis_cache.get_json(t.id, "site", cache_key) if not draft else None
+    if cached and cached.hit:
+        return cached.value
     doc = await (pages_svc.draft_doc if draft else pages_svc.published_doc)(db, t.id, "layout")
     out = PublicStore.model_validate(t)
     out.theme = pages_svc.styled_theme(out.theme or {}, doc)
+    if not draft and cached:
+        await redis_cache.set_json(t.id, "site", cache_key, out, 900, cached.generation)
     return out
 
 
@@ -56,33 +63,56 @@ class Filters:
 
 @router.get("/products", response_model=list[ProductOut])
 async def products(
-    f: Filters = Depends(), sort: str = Query("featured", pattern="^(featured|newest|price_asc|price_desc)$"),
+    request: Request, f: Filters = Depends(), sort: str = Query("featured", pattern="^(featured|newest|price_asc|price_desc)$"),
     limit: int = Query(24, le=100), offset: int = 0,
     t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db),
 ):
+    key = "products:" + str(request.url.query)
+    cached = await redis_cache.get_json(t.id, "catalog", key)
+    if cached.hit:
+        return cached.value
     stmt = catalog_svc.apply_sort(f.stmt, sort).limit(limit).offset(offset)
-    return [ProductOut.from_product(p, private=False) for p in (await db.execute(stmt)).scalars().all()]
+    result = [ProductOut.from_product(p, private=False) for p in (await db.execute(stmt)).scalars().all()]
+    await redis_cache.set_json(t.id, "catalog", key, result, 300, cached.generation)
+    return result
 
 
 @router.get("/facets", response_model=FacetsOut)
-async def facets(f: Filters = Depends(), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
-    return await catalog_svc.storefront_facets(db, f.stmt)
+async def facets(request: Request, f: Filters = Depends(), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    key = "facets:" + str(request.url.query)
+    cached = await redis_cache.get_json(t.id, "catalog", key)
+    if cached.hit:
+        return cached.value
+    result = await catalog_svc.storefront_facets(db, f.stmt)
+    await redis_cache.set_json(t.id, "catalog", key, result, 120, cached.generation)
+    return result
 
 
 @router.get("/products/{slug}", response_model=ProductOut)
 async def product(slug: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    key = "product:" + slug
+    cached = await redis_cache.get_json(t.id, "catalog", key)
+    if cached.hit:
+        return cached.value
     p = (
         await db.execute(select(Product).where(Product.slug == slug, Product.status == ProductStatus.published))
     ).scalar_one_or_none()
     if not p:
         raise HTTPException(404, "Product not found")
-    return ProductOut.from_product(p, private=False)
+    result = ProductOut.from_product(p, private=False)
+    await redis_cache.set_json(t.id, "catalog", key, result, 300, cached.generation)
+    return result
 
 
 @router.get("/collections", response_model=list[PublicCollectionOut])
 async def collections(t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    cached = await redis_cache.get_json(t.id, "catalog", "collections")
+    if cached.hit:
+        return cached.value
     rows = (await db.execute(select(Collection).order_by(Collection.title))).scalars().all()
-    return [PublicCollectionOut(id=c.id, title=c.title, slug=c.slug) for c in rows]
+    result = [PublicCollectionOut(id=c.id, title=c.title, slug=c.slug) for c in rows]
+    await redis_cache.set_json(t.id, "catalog", "collections", result, 1800, cached.generation)
+    return result
 
 
 # ---- cart & checkout (guest carts are identified by an unguessable token) ----
@@ -115,6 +145,7 @@ async def put_item(body: CartItemIn, x_cart_token: str | None = Header(None), t:
 async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     cart = await _cart(db, x_cart_token)
     order = await commerce.place_order(db, t, cart, body)
+    redis_cache.defer_invalidation(db, t.id, "catalog")
     if body.payment_method == "khalti":
         from app.services import store_payments
         try:

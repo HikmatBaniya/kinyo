@@ -15,6 +15,7 @@ from app.models import InventoryItem, Order, OrderStatus, PaymentStatus, Product
 from app.schemas import OrderOut, StatusIn
 from app.services import plans
 from app.services import analytics, commerce
+from app.services import redis_cache
 from app.services import orders as svc
 
 router = APIRouter(prefix="/store", tags=["orders"])
@@ -95,6 +96,8 @@ async def bulk_status(body: BulkStatus, ctx: StoreContext = Depends(store_contex
     """Moves each order that can make the step; reports the ones that can't instead of failing the batch."""
     orders = (await db.execute(select(Order).where(Order.id.in_(body.ids)).order_by(Order.number).with_for_update())).scalars().all()
     done, skipped = await commerce.change_status_many(db, orders, body.status)
+    if done:
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     return {"updated": done, "skipped": skipped}
 
 
@@ -111,7 +114,10 @@ async def set_status(oid: UUID, body: StatusIn, ctx: StoreContext = Depends(stor
     order = await db.get(Order, oid)
     if not order:
         raise HTTPException(404, "Order not found")
-    return await commerce.change_status(db, order, body.status)
+    result = await commerce.change_status(db, order, body.status)
+    if body.status in (OrderStatus.cancelled, OrderStatus.delivered):
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
+    return result
 
 
 @router.get("/overview")

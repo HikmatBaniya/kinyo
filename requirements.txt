@@ -17,5 +17,6 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 python-multipart==0.0.34
 python-slugify==9.2.0
+redis==8.2.0
 SQLAlchemy==2.1.9
 uvicorn==0.55.0

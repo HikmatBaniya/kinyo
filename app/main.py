@@ -1,4 +1,5 @@
 import mimetypes
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,10 +8,20 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1 import auth, catalog, customers, invitations, orders, pages, payment_routes, storefront, stores
 from app.core.config import get_settings
 from app.services.media import media_root
+from app.services import redis_cache
 
 mimetypes.add_type("image/webp", ".webp")  # Windows registry may lack it
 
-app = FastAPI(title="Kinyo API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await redis_cache.connect()
+    try:
+        yield
+    finally:
+        await redis_cache.close()
+
+
+app = FastAPI(title="Kinyo API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origin_list,

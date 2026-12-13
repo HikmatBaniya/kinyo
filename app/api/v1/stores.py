@@ -16,6 +16,7 @@ from app.schemas import (
     AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordChannelsOut, DiscordWebhookIn, DiscordReportScheduleIn, DiscordChannel,
 )
 from app.services import media
+from app.services import redis_cache
 from app.services import plans
 from app.services import platform
 from app.services import platform_stats
@@ -216,6 +217,7 @@ async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER
         media.check_own_media(ctx.tenant.id, [data["theme"]["banner_url"]])
     for k, v in data.items():
         setattr(ctx.tenant, k, v)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
     return ctx.tenant
 
 
@@ -225,6 +227,8 @@ async def delete_store(body: StoreDeleteIn, ctx: StoreContext = Depends(OWNER), 
     if body.confirm.strip().lower() != ctx.tenant.slug:
         raise HTTPException(422, f"Type {ctx.tenant.slug} to confirm")
     tenant_id = ctx.tenant.id
+    redis_cache.defer_invalidation(db, tenant_id, "site")
+    redis_cache.defer_invalidation(db, tenant_id, "catalog")
     async with bypass_rls(db):
         await db.execute(delete(Tenant).where(Tenant.id == tenant_id))  # child rows go with it (ON DELETE CASCADE)
     await db.commit()

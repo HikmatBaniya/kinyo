@@ -18,6 +18,7 @@ from app.schemas import (
 from app.services import plans
 from app.services import catalog as svc
 from app.services import media
+from app.services import redis_cache
 
 router = APIRouter(prefix="/store", tags=["catalogue"])
 MANAGE = require_roles(Role.owner, Role.manager)
@@ -94,6 +95,8 @@ async def bulk_products(body: BulkAction, ctx: StoreContext = Depends(MANAGE), d
         else:
             p.status = {"publish": ProductStatus.published, "draft": ProductStatus.draft, "archive": ProductStatus.archived}[body.action]
     await db.flush()
+    if products:
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     return {"updated": len(products) - skipped, "skipped": skipped}
 
 
@@ -106,7 +109,9 @@ async def create_product(body: ProductCreate, ctx: StoreContext = Depends(MANAGE
     media.check_own_media(ctx.tenant.id, body.images)
     if body.status != ProductStatus.archived:
         await plans.ensure_room(db, ctx.tenant, "products")
-    return ProductOut.from_product(await svc.create_product(db, body))
+    result = ProductOut.from_product(await svc.create_product(db, body))
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
+    return result
 
 
 @router.get("/products/{pid}", response_model=ProductOut)
@@ -124,6 +129,7 @@ async def update_product(
     if body.images is not None:
         media.check_own_media(ctx.tenant.id, body.images)
     p = await svc.update_product(db, p, body)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     await db.refresh(p, ["variants", "updated_at"])
     return ProductOut.from_product(p)
 
@@ -137,10 +143,12 @@ async def archive_product(
     p = await _product(db, pid)
     if not permanent:
         p.status = ProductStatus.archived
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
         return
     if n := _reserved(p):
         raise HTTPException(422, f"{n} units of this product are in open orders. Finish or cancel them first, or archive it instead.")
     await db.delete(p)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
 
 
 @router.post("/products/{pid}/variants", response_model=VariantOut, status_code=201)
@@ -152,6 +160,7 @@ async def add_variant(
         raise HTTPException(409, "SKU already exists in this store")
     v = svc.build_variant(body, len(p.variants))
     p.variants.append(v)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     try:
         await db.flush()
     except IntegrityError as e:
@@ -171,6 +180,7 @@ async def set_stock(
     v.inventory.on_hand = body.on_hand
     if body.track_inventory is not None:
         v.inventory.track_inventory = body.track_inventory
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     try:
         await db.flush()
     except IntegrityError as e:
@@ -208,7 +218,9 @@ async def create_collection(body: CollectionIn, ctx: StoreContext = Depends(MANA
         await db.flush()
     except IntegrityError as e:
         raise HTTPException(409, "Collection slug exists") from e
-    return _collection_out(c, {})
+    result = _collection_out(c, {})
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
+    return result
 
 
 @router.patch("/collections/{cid}", response_model=CollectionOut)
@@ -218,6 +230,7 @@ async def rename_collection(cid: UUID, body: CollectionPatch, ctx: StoreContext 
     if not c:
         raise HTTPException(404, "Category not found")
     c.title = body.title.strip()
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     return _collection_out(c, await _collection_counts(db, c.id))
 
 
@@ -227,3 +240,4 @@ async def delete_collection(cid: UUID, ctx: StoreContext = Depends(MANAGE), db: 
     if not c:
         raise HTTPException(404, "Collection not found")
     await db.delete(c)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
