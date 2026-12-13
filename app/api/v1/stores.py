@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hmac
 from uuid import UUID
 
@@ -13,7 +13,7 @@ from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordChannelsOut, DiscordWebhookIn, DiscordChannel,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordChannelsOut, DiscordWebhookIn, DiscordReportScheduleIn, DiscordChannel,
 )
 from app.services import media
 from app.services import plans
@@ -22,11 +22,13 @@ from app.services import platform_stats
 from app.services import team as team_svc
 from app.services import billing_reminders
 from app.services import discord as discord_svc
+from app.services import discord_reports
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
 internal = APIRouter(prefix="/internal", tags=["internal"])
 OWNER = require_roles(Role.owner)
+NEPAL_TIME = timezone(timedelta(hours=5, minutes=45))
 
 
 @internal.get("/billing-reminders")
@@ -37,7 +39,9 @@ async def run_billing_reminders(authorization: str | None = Header(default=None)
         raise HTTPException(503, "Scheduled billing reminders are not configured")
     if not authorization or not hmac.compare_digest(authorization, f"Bearer {secret}"):
         raise HTTPException(401, "Invalid scheduler credentials")
-    return await billing_reminders.send_due(db)
+    reminders = await billing_reminders.send_due(db)
+    reports = await discord_reports.send_due(db)
+    return {"billing_reminders": reminders, "discord_reports": reports}
 
 
 @router.post("/stores", response_model=StoreOut, status_code=201)
@@ -96,7 +100,13 @@ async def payment_settings(ctx: StoreContext = Depends(store_context)):
 
 @router.get("/store/discord-settings", response_model=DiscordChannelsOut)
 async def discord_settings(ctx: StoreContext = Depends(store_context)):
-    return DiscordChannelsOut(channels={channel: bool(discord_svc.encrypted_webhook(ctx.tenant, channel)) for channel in discord_svc.CHANNELS})
+    channels = ctx.tenant.discord_channels or {}
+    report_config = channels.get("reports") or {}
+    return DiscordChannelsOut(
+        channels={channel: bool(discord_svc.encrypted_webhook(ctx.tenant, channel)) for channel in discord_svc.CHANNELS},
+        daily_reports=bool(report_config.get("daily", True)),
+        weekly_reports=bool(report_config.get("weekly", False)),
+    )
 
 
 @router.put("/store/discord/channels/{channel}")
@@ -112,8 +122,37 @@ async def save_discord_channel(channel: DiscordChannel, body: DiscordWebhookIn, 
         raise HTTPException(503, str(exc)) from exc
     channels = dict(ctx.tenant.discord_channels or {})
     channels[channel] = {"webhook_encrypted": encrypted}
+    if channel == "reports":
+        previous = dict((ctx.tenant.discord_channels or {}).get("reports") or {})
+        today = datetime.now(timezone.utc).astimezone(NEPAL_TIME).date().isoformat()
+        channels[channel].update(daily=body.daily_reports, weekly=body.weekly_reports)
+        daily_from = previous.get("daily_from")
+        weekly_from = previous.get("weekly_from")
+        if body.daily_reports and (not previous.get("daily", True) or not daily_from):
+            daily_from = today
+        if body.weekly_reports and (not previous.get("weekly", False) or not weekly_from):
+            weekly_from = today
+        channels[channel]["daily_from"] = daily_from
+        channels[channel]["weekly_from"] = weekly_from
     ctx.tenant.discord_channels = channels
     return {"configured": True}
+
+
+@router.patch("/store/discord/reports/schedule")
+async def save_discord_report_schedule(body: DiscordReportScheduleIn, ctx: StoreContext = Depends(OWNER)):
+    channels = dict(ctx.tenant.discord_channels or {})
+    report_config = dict(channels.get("reports") or {})
+    if not report_config.get("webhook_encrypted"):
+        raise HTTPException(409, "Connect a Reports webhook before choosing a schedule")
+    today = datetime.now(timezone.utc).astimezone(NEPAL_TIME).date().isoformat()
+    if body.daily and (not report_config.get("daily", True) or not report_config.get("daily_from")):
+        report_config["daily_from"] = today
+    if body.weekly and (not report_config.get("weekly", False) or not report_config.get("weekly_from")):
+        report_config["weekly_from"] = today
+    report_config.update(daily=body.daily, weekly=body.weekly)
+    channels["reports"] = report_config
+    ctx.tenant.discord_channels = channels
+    return {"daily": body.daily, "weekly": body.weekly}
 
 
 @router.post("/store/discord/channels/{channel}/test")

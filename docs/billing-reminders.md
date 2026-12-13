@@ -14,6 +14,6 @@ Tenants renew Kinyo plans manually. The dashboard shows the end date and display
 
    `Authorization: Bearer <CRON_SECRET>`
 
-The endpoint sends each reminder only once for a given subscription end date. If the email service reports a failure, the reminder remains eligible on the next daily run. Each successful renewal sets a new end date, which starts a new reminder sequence.
+The endpoint sends each reminder only once for a given subscription end date. If the email service reports a failure, the reminder remains eligible on the next daily run. Each successful renewal sets a new end date, which starts a new reminder sequence. It also runs configured Discord daily and weekly store reports; see [discord-integration.md](discord-integration.md).
 
 The repository does not configure a hosting scheduler. Until one is configured, the dashboard warning works, but reminder emails will not run automatically.

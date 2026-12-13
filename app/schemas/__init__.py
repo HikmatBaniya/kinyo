@@ -198,6 +198,8 @@ class PaymentSettingsOut(BaseModel):
 
 class DiscordChannelsOut(BaseModel):
     channels: dict[str, bool]
+    daily_reports: bool = True
+    weekly_reports: bool = False
 
 
 DiscordChannel = Literal["basic", "orders", "payments", "system_alerts"]
@@ -205,6 +207,13 @@ DiscordChannel = Literal["basic", "orders", "payments", "system_alerts"]
 
 class DiscordWebhookIn(BaseModel):
     webhook_url: Any = Field(json_schema_extra={"type": "string", "writeOnly": True})
+    daily_reports: bool = True
+    weekly_reports: bool = False
+
+
+class DiscordReportScheduleIn(BaseModel):
+    daily: bool
+    weekly: bool
 
 
 class FacetCollection(BaseModel):

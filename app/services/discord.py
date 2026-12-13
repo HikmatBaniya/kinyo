@@ -9,7 +9,7 @@ from app.core.security import decrypt_payment_secret
 
 log = logging.getLogger("kinyo.discord")
 COLOR = 0x5865F2
-CHANNELS = ("basic", "orders", "payments", "system_alerts")
+CHANNELS = ("basic", "orders", "payments", "system_alerts", "reports")
 _WEBHOOK_PATH = re.compile(r"^/api/webhooks/\d+/[A-Za-z0-9._-]+$")
 
 
@@ -106,3 +106,26 @@ async def send_system_alert(webhook_url: str, store_name: str, title: str, descr
         "title": title, "description": f"**{store_name}** · {description}", "color": 0xED4245,
         "footer": {"text": "Kinyo · System alerts"},
     }]}, "system_alerts")
+
+
+async def send_report(webhook_url: str, store_name: str, title: str, period: str, metrics: dict) -> bool:
+    fields = [
+        {"name": "Orders", "value": str(metrics["orders"]), "inline": True},
+        {"name": "Order value", "value": f"{metrics['currency']} {metrics['order_value']:,.2f}", "inline": True},
+        {"name": "Units sold", "value": str(metrics["units"]), "inline": True},
+        {"name": "Cancelled", "value": str(metrics["cancelled"]), "inline": True},
+        {"name": "Avg. order value", "value": f"{metrics['currency']} {metrics['average_order_value']:,.2f}", "inline": True},
+        {"name": "Paid orders", "value": f"{metrics['currency']} {metrics['paid_value']:,.2f}", "inline": True},
+        {"name": "Payment mix", "value": metrics["payment_mix"], "inline": False},
+        {"name": "vs previous", "value": f"Order value {metrics['value_change']} · Orders {metrics['order_change']}", "inline": False},
+    ]
+    if metrics["top_products"]:
+        products = "\n".join(f"{index}. {name} — {quantity} sold" for index, (name, quantity) in enumerate(metrics["top_products"], 1))
+        fields.append({"name": "Top products", "value": products, "inline": False})
+    return await _post(webhook_url, {"embeds": [{
+        "title": title,
+        "description": f"**{store_name}** · {period}",
+        "color": 0x2ECC71,
+        "fields": fields,
+        "footer": {"text": "Kinyo · Store report"},
+    }]}, "reports")

@@ -84,6 +84,7 @@ class Tenant(IdMixin, TimestampMixin, Base):
     plan_reminders_sent: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     # Each category has its own Discord webhook token, encrypted with PAYMENT_SECRETS_KEY.
     discord_channels: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    discord_report_sends: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     # Per-store exceptions set by the superadmin: {"exports": true} turns a feature on whatever the plan says.
     feature_overrides: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     payment_mode: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
