@@ -1,5 +1,6 @@
 import re
 from decimal import Decimal
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from app.api.deps import storefront_tenant
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import read_preview_token
-from app.core.tenancy import bypass_rls
+from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
 from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore
 from app.services import catalog as catalog_svc
@@ -113,7 +114,80 @@ async def put_item(body: CartItemIn, x_cart_token: str | None = Header(None), t:
 async def checkout(body: CheckoutIn, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     cart = await _cart(db, x_cart_token)
     order = await commerce.place_order(db, t, cart, body)
-    return {"number": order.number, "total": order.total}
+    if body.payment_method == "khalti":
+        from app.services import store_payments
+        try:
+            await store_payments.start(db, t, order)
+        except Exception:
+            await db.rollback()
+            raise
+        cart.status = "converted"
+        await db.flush()
+    return {"number": order.number, "total": order.total, "payment_method": order.payment_method,
+            "checkout_url": order.payment_checkout_url}
+
+
+@router.get("/orders/{number}/payment")
+async def order_payment(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    """Verify an online order payment using the order number and checkout phone."""
+    order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
+    if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
+        raise HTTPException(404, "No order matches that number and phone")
+    return {"payment_status": order.payment_status, "payment_method": order.payment_method}
+
+
+@router.post("/orders/{number}/payment/checkout")
+async def retry_order_payment(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    """Create a fresh Khalti checkout after a customer cancelled or left the previous attempt."""
+    order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
+    if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
+        raise HTTPException(404, "No order matches that number and phone")
+    if order.payment_status.value == "paid":
+        raise HTTPException(409, "This order is already paid")
+    if order.status.value == "cancelled":
+        raise HTTPException(409, "This order was cancelled. Contact the store to place it again.")
+    if order.payment_method != "khalti" or t.payment_mode not in ("khalti", "both") or not t.khalti_enabled:
+        raise HTTPException(409, "Khalti payments are not available for this order")
+    from app.services import store_payments
+    await store_payments.start(db, t, order)
+    return {"checkout_url": order.payment_checkout_url}
+
+
+@router.get("/payments/khalti/return")
+async def khalti_return(order: int, store: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """Khalti browser return: locate the tenant order, verify directly with Khalti, then return to its storefront."""
+    from app.services import store_payments
+    from fastapi.responses import RedirectResponse
+    from app.core.config import get_settings
+
+    async with bypass_rls(db):
+        tenant = (await db.execute(select(Tenant).where(Tenant.slug == store))).scalar_one_or_none()
+    if not tenant or tenant.status.value != "active":
+        raise HTTPException(404, "Store not found")
+    await set_tenant(db, tenant.id)
+    record = (await db.execute(select(Order).where(Order.number == order))).scalar_one_or_none()
+    if not record or record.payment_method != "khalti":
+        raise HTTPException(404, "Order not found")
+    # The provider return includes pidx; reject mismatched callbacks before doing a lookup.
+    returned = request.query_params.get("pidx")
+    if returned and returned != record.payment_reference:
+        raise HTTPException(400, "Payment reference does not match this order")
+    try:
+        await store_payments.verify(db, tenant, record)
+    except HTTPException:
+        pass
+    cfg = get_settings()
+    root = urlsplit(cfg.platform_root_url)
+    status = "success" if record.payment_status.value == "paid" else "cancelled" if request.query_params.get("status", "").strip().casefold() in ("user canceled", "user cancelled", "cancelled", "canceled") else "pending"
+    path = f"/s/{tenant.slug}/order/{record.number}" if cfg.routing_mode == "path" else f"/order/{record.number}"
+    if cfg.routing_mode == "path":
+        host = root.netloc
+    else:
+        port = f":{root.port}" if root.port else ""
+        host = f"{tenant.slug}{cfg.platform_storefront_suffix}{port}"
+    params = urlencode({"phone": record.phone, "payment": status})
+    url = f"{root.scheme or 'http'}://{host}{path}?{params}"
+    return RedirectResponse(url)
 
 
 @router.get("/orders/{number}", response_model=OrderOut)
@@ -122,6 +196,12 @@ async def track_order(number: int, phone: str, t: Tenant = Depends(storefront_te
     order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
     if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
         raise HTTPException(404, "No order matches that number and phone")
+    if order.payment_method == "khalti" and order.payment_status.value != "paid":
+        from app.services import store_payments
+        try:
+            await store_payments.verify(db, t, order)
+        except HTTPException:
+            pass
     return order
 
 

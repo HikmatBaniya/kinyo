@@ -7,11 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
 from app.core.database import get_db
-from app.core.security import hash_password
+from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut,
 )
 from app.services import media
 from app.services import plans
@@ -69,9 +69,41 @@ async def get_store(ctx: StoreContext = Depends(store_context)):
     return ctx.tenant
 
 
+@router.get("/store/payment-settings", response_model=PaymentSettingsOut)
+async def payment_settings(ctx: StoreContext = Depends(store_context)):
+    """Return setup status only; never return the tenant's secret credential."""
+    return PaymentSettingsOut(khalti_enabled=ctx.tenant.khalti_enabled,
+        payment_mode=ctx.tenant.payment_mode,
+        khalti_public_key=ctx.tenant.khalti_public_key,
+        has_khalti_secret=bool(ctx.tenant.khalti_secret_encrypted))
+
+
 @router.patch("/store/settings", response_model=StoreOut)
 async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
     data = body.model_dump(exclude_unset=True)
+    if "khalti_secret_key" in data:
+        secret = data.pop("khalti_secret_key")
+        if secret:
+            try:
+                ctx.tenant.khalti_secret_encrypted = encrypt_payment_secret(secret.strip())
+            except ValueError as exc:
+                raise HTTPException(503, str(exc)) from exc
+        elif body.khalti_enabled:
+            raise HTTPException(422, "Enter the Khalti secret key to enable online payments")
+    if body.khalti_enabled is True and not (data.get("khalti_public_key") or ctx.tenant.khalti_public_key):
+        raise HTTPException(422, "Enter a Khalti public key before enabling online payments")
+    if body.khalti_enabled is True and not (body.khalti_secret_key or ctx.tenant.khalti_secret_encrypted):
+        raise HTTPException(422, "Enter both Khalti keys before enabling online payments")
+    if body.khalti_enabled is False:
+        data["khalti_enabled"] = False
+    if body.khalti_public_key is not None:
+        data["khalti_public_key"] = body.khalti_public_key.strip() or None
+    if body.payment_mode in ("khalti", "both"):
+        configured = body.khalti_enabled is True or (ctx.tenant.khalti_enabled and body.khalti_enabled is not False)
+        has_secret = bool(body.khalti_secret_key or ctx.tenant.khalti_secret_encrypted)
+        has_public = bool((data.get("khalti_public_key") if "khalti_public_key" in data else ctx.tenant.khalti_public_key))
+        if not configured or not has_secret or not has_public:
+            raise HTTPException(422, "Connect Khalti with both keys before offering it at checkout")
     # premium settings: only checked when they actually change
     if data.get("free_shipping_over") is not None and data["free_shipping_over"] != ctx.tenant.free_shipping_over:
         await plans.ensure_feature(db, ctx.tenant, "free_shipping")

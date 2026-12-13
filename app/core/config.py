@@ -1,4 +1,5 @@
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,11 +11,14 @@ class Settings(BaseSettings):
     database_url: str
     jwt_secret: str
     jwt_algorithm: str = "HS256"
+    # Fernet key used to encrypt tenant-owned payment secrets at rest.
+    payment_secrets_key: str = ""
     access_token_minutes: int = 60
 
     platform_root_domain: str = "localhost"
     platform_app_host: str = "app.localhost"
     platform_storefront_suffix: str = ".localhost"
+    platform_root_url: str = "http://localhost:3000"
     routing_mode: str = "subdomain"  # "path": stores are addressed by slug (/s/<slug>) on one hostname
     auto_approve_stores: bool = True  # False = new stores wait for a platform admin
     upload_dir: str = "uploads"
@@ -56,6 +60,18 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def payment_secrets_key_valid(self) -> bool:
+        """True only for a valid Fernet key; malformed .env values fail closed."""
+        if not self.payment_secrets_key:
+            return False
+        try:
+            from cryptography.fernet import Fernet
+            Fernet(self.payment_secrets_key.encode())
+            return True
+        except (ImportError, ValueError):
+            return False
 
 
 @lru_cache

@@ -95,6 +95,8 @@ class StoreOut(ORM):
     logo_url: str | None = None
     shipping_fee: Decimal = Decimal("0")
     free_shipping_over: Decimal | None = None
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
+    khalti_enabled: bool = False
 
 
 class MyStoreOut(StoreOut):
@@ -181,6 +183,17 @@ class StoreSettings(BaseModel):
     shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     theme: Theme | None = None
+    payment_mode: Literal["cod", "khalti", "both"] | None = None
+    khalti_enabled: bool | None = None
+    khalti_public_key: str | None = Field(None, max_length=300)
+    khalti_secret_key: str | None = Field(None, max_length=300)
+
+
+class PaymentSettingsOut(BaseModel):
+    khalti_enabled: bool
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
+    khalti_public_key: str | None = None
+    has_khalti_secret: bool = False
 
 
 class FacetCollection(BaseModel):
@@ -212,6 +225,7 @@ class PublicStore(ORM):
     logo_url: str | None = None
     shipping_fee: Decimal = Decimal("0")
     free_shipping_over: Decimal | None = None
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
 
 
 class MemberInvite(BaseModel):
@@ -494,6 +508,7 @@ class CheckoutIn(BaseModel):
     address: str = Field(min_length=3, max_length=300)
     city: str = Field(min_length=2, max_length=80)
     notes: str = Field("", max_length=500)
+    payment_method: Literal["cod", "khalti"] = "cod"
 
     @field_validator("phone")
     @classmethod
@@ -519,6 +534,7 @@ class OrderOut(ORM):
     number: int
     status: OrderStatus
     payment_status: PaymentStatus
+    payment_method: str = "cod"
     customer_name: str
     phone: str
     email: str | None

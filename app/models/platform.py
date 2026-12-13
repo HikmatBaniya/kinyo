@@ -83,6 +83,10 @@ class Tenant(IdMixin, TimestampMixin, Base):
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Per-store exceptions set by the superadmin: {"exports": true} turns a feature on whatever the plan says.
     feature_overrides: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    payment_mode: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
+    khalti_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    khalti_public_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    khalti_secret_encrypted: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
 
 
