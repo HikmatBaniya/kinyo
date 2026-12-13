@@ -1,5 +1,7 @@
 from functools import lru_cache
+from urllib.parse import urlsplit
 
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,13 +9,17 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
+    redis_url: str = ""
     jwt_secret: str
     jwt_algorithm: str = "HS256"
+    # Fernet key used to encrypt tenant-owned payment secrets at rest.
+    payment_secrets_key: str = ""
     access_token_minutes: int = 60
 
     platform_root_domain: str = "localhost"
     platform_app_host: str = "app.localhost"
     platform_storefront_suffix: str = ".localhost"
+    platform_root_url: str = "http://localhost:3000"
     routing_mode: str = "subdomain"  # "path": stores are addressed by slug (/s/<slug>) on one hostname
     auto_approve_stores: bool = True  # False = new stores wait for a platform admin
     upload_dir: str = "uploads"
@@ -37,6 +43,25 @@ class Settings(BaseSettings):
     # Dashboard address used in email links, e.g. http://app.localhost:3000 or https://kinyo.example/app
     dashboard_url: str = "http://app.localhost:3000"
     invite_days: int = 7
+    # Protects the scheduled internal billing reminder endpoint.
+    cron_secret: str = ""
+
+    # Payment credentials are read only by the API process. Never expose these values to the client.
+    khalti_secret_key: str = ""
+    khalti_public_key: str = ""
+    khalti_base_url: str = "https://dev.khalti.com/api/v2"
+    esewa_product_code: str = ""
+    esewa_secret_key: str = ""
+    esewa_form_url: str = "https://rc-epay.esewa.com.np/api/epay/main/v2/form"
+    esewa_status_url: str = "https://rc.esewa.com.np/api/epay/transaction/status/"
+    payment_api_url: str = Field(default="http://localhost:8765", validation_alias=AliasChoices("PAYMENT_API_URL", "API_URL"))
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def jwt_secret_must_be_strong(cls, value: str) -> str:
+        if len(value.encode("utf-8")) < 32:
+            raise ValueError("JWT_SECRET must be at least 32 bytes to safely sign HS256 tokens")
+        return value
 
     @property
     def google_enabled(self) -> bool:
@@ -45,6 +70,18 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def payment_secrets_key_valid(self) -> bool:
+        """True only for a valid Fernet key; malformed .env values fail closed."""
+        if not self.payment_secrets_key:
+            return False
+        try:
+            from cryptography.fernet import Fernet
+            Fernet(self.payment_secrets_key.encode())
+            return True
+        except (ImportError, ValueError):
+            return False
 
 
 @lru_cache

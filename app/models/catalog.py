@@ -2,7 +2,7 @@ import enum
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Enum, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, CheckConstraint
+from sqlalchemy import Boolean, Enum, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, CheckConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -17,7 +17,10 @@ class ProductStatus(str, enum.Enum):
 
 class Product(IdMixin, TimestampMixin, TenantOwned, Base):
     __tablename__ = "kinyo_products"
-    __table_args__ = (UniqueConstraint("tenant_id", "slug"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "slug"),
+        Index("ix_kinyo_products_tenant_status_created", "tenant_id", "status", "created_at"),
+    )
 
     title: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(220))
@@ -96,6 +99,9 @@ class Collection(IdMixin, TimestampMixin, TenantOwned, Base):
 
 class ProductCollection(TenantOwned, Base):
     __tablename__ = "kinyo_product_collections"
+    __table_args__ = (
+        Index("ix_kinyo_product_collections_tenant_collection_product", "tenant_id", "collection_id", "product_id"),
+    )
 
     product_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("kinyo_products.id", ondelete="CASCADE"), primary_key=True

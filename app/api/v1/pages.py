@@ -13,6 +13,7 @@ from app.schemas.pages import (
 )
 from app.services import media, plans
 from app.services import pages as svc
+from app.services import redis_cache
 
 router = APIRouter(tags=["pages"])
 KIND = Path(pattern=KIND_PATTERN)
@@ -107,6 +108,7 @@ async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depe
 async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.publish(db, ctx.tenant.id, ctx.user.id, kind, body.base_version)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
     return await _out(db, ctx, kind)
 
 
@@ -114,6 +116,7 @@ async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext 
 async def delete_page(kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.delete_custom(db, ctx.tenant.id, kind)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
 
 
 @router.post("/store/pages/preview-token")
@@ -130,6 +133,10 @@ async def storefront_page(
     """The published page for customers, or the theme-based default. With a valid preview token
     for this same store, the unpublished draft instead (the editor's preview)."""
     draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
+    cache_key = "page:" + kind
+    cached = await redis_cache.get_json(t.id, "site", cache_key) if not draft else None
+    if cached and cached.hit:
+        return cached.value
     if CUSTOM_KIND.match(kind):
         # an added page exists for customers only once published (the editor's preview also sees drafts)
         row = await svc.get_row(db, t.id, kind)
@@ -137,4 +144,7 @@ async def storefront_page(
             raise HTTPException(404, "Page not found")
     if draft:
         return await svc.draft_doc(db, t.id, kind)
-    return await svc.published_doc(db, t.id, kind)
+    result = await svc.published_doc(db, t.id, kind)
+    if cached:
+        await redis_cache.set_json(t.id, "site", cache_key, result, 300, cached.generation)
+    return result

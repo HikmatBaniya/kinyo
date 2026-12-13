@@ -1,27 +1,48 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import hmac
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import StoreContext, current_user, platform_admin, require_roles, store_context
 from app.core.database import get_db
-from app.core.security import hash_password
+from app.core.config import get_settings
+from app.core.security import encrypt_payment_secret, hash_password
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Invitation, InviteStatus, Membership, Plan, Role, StoreStatus, Tenant, User
 from app.schemas import (
-    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings,
+    AddMemberOut, AdminUserPatch, DesignOverrides, PlanIn, PlanPatch, PlatformSettingsIn, StorePlanIn, InvitationOut, StoreDeleteIn, MemberInvite, MemberOut, MemberRoleIn, MyStoreOut, StoreCreate, StoreOut, StoreSettings, PaymentSettingsOut, DiscordChannelsOut, DiscordWebhookIn, DiscordReportScheduleIn, DiscordChannel,
 )
 from app.services import media
+from app.services import redis_cache
 from app.services import plans
 from app.services import platform
 from app.services import platform_stats
 from app.services import team as team_svc
+from app.services import billing_reminders
+from app.services import discord as discord_svc
+from app.services import discord_reports
 from app.services import tenants as svc
 
 router = APIRouter(tags=["stores"])
+internal = APIRouter(prefix="/internal", tags=["internal"])
 OWNER = require_roles(Role.owner)
+NEPAL_TIME = timezone(timedelta(hours=5, minutes=45))
+
+
+@internal.get("/billing-reminders")
+async def run_billing_reminders(authorization: str | None = Header(default=None), db: AsyncSession = Depends(get_db)):
+    """Daily scheduler entry point. Requires Authorization: Bearer <CRON_SECRET>."""
+    secret = get_settings().cron_secret
+    if not secret:
+        raise HTTPException(503, "Scheduled billing reminders are not configured")
+    if not authorization or not hmac.compare_digest(authorization, f"Bearer {secret}"):
+        raise HTTPException(401, "Invalid scheduler credentials")
+    reminders = await billing_reminders.send_due(db)
+    reports = await discord_reports.send_due(db)
+    return {"billing_reminders": reminders, "discord_reports": reports}
 
 
 @router.post("/stores", response_model=StoreOut, status_code=201)
@@ -69,9 +90,116 @@ async def get_store(ctx: StoreContext = Depends(store_context)):
     return ctx.tenant
 
 
+@router.get("/store/payment-settings", response_model=PaymentSettingsOut)
+async def payment_settings(ctx: StoreContext = Depends(store_context)):
+    """Return setup status only; never return the tenant's secret credential."""
+    return PaymentSettingsOut(khalti_enabled=ctx.tenant.khalti_enabled,
+        payment_mode=ctx.tenant.payment_mode,
+        khalti_public_key=ctx.tenant.khalti_public_key,
+        has_khalti_secret=bool(ctx.tenant.khalti_secret_encrypted))
+
+
+@router.get("/store/discord-settings", response_model=DiscordChannelsOut)
+async def discord_settings(ctx: StoreContext = Depends(store_context)):
+    channels = ctx.tenant.discord_channels or {}
+    report_config = channels.get("reports") or {}
+    return DiscordChannelsOut(
+        channels={channel: bool(discord_svc.encrypted_webhook(ctx.tenant, channel)) for channel in discord_svc.CHANNELS},
+        daily_reports=bool(report_config.get("daily", True)),
+        weekly_reports=bool(report_config.get("weekly", False)),
+    )
+
+
+@router.put("/store/discord/channels/{channel}")
+async def save_discord_channel(channel: DiscordChannel, body: DiscordWebhookIn, ctx: StoreContext = Depends(OWNER)):
+    if not isinstance(body.webhook_url, str):
+        raise HTTPException(422, "Enter a valid HTTPS Discord webhook URL")
+    webhook_url = body.webhook_url.strip()
+    if len(webhook_url) > 500 or not discord_svc.valid_webhook_url(webhook_url):
+        raise HTTPException(422, "Enter a valid HTTPS Discord webhook URL")
+    try:
+        encrypted = encrypt_payment_secret(webhook_url)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    channels = dict(ctx.tenant.discord_channels or {})
+    channels[channel] = {"webhook_encrypted": encrypted}
+    if channel == "reports":
+        previous = dict((ctx.tenant.discord_channels or {}).get("reports") or {})
+        today = datetime.now(timezone.utc).astimezone(NEPAL_TIME).date().isoformat()
+        channels[channel].update(daily=body.daily_reports, weekly=body.weekly_reports)
+        daily_from = previous.get("daily_from")
+        weekly_from = previous.get("weekly_from")
+        if body.daily_reports and (not previous.get("daily", True) or not daily_from):
+            daily_from = today
+        if body.weekly_reports and (not previous.get("weekly", False) or not weekly_from):
+            weekly_from = today
+        channels[channel]["daily_from"] = daily_from
+        channels[channel]["weekly_from"] = weekly_from
+    ctx.tenant.discord_channels = channels
+    return {"configured": True}
+
+
+@router.patch("/store/discord/reports/schedule")
+async def save_discord_report_schedule(body: DiscordReportScheduleIn, ctx: StoreContext = Depends(OWNER)):
+    channels = dict(ctx.tenant.discord_channels or {})
+    report_config = dict(channels.get("reports") or {})
+    if not report_config.get("webhook_encrypted"):
+        raise HTTPException(409, "Connect a Reports webhook before choosing a schedule")
+    today = datetime.now(timezone.utc).astimezone(NEPAL_TIME).date().isoformat()
+    if body.daily and (not report_config.get("daily", True) or not report_config.get("daily_from")):
+        report_config["daily_from"] = today
+    if body.weekly and (not report_config.get("weekly", False) or not report_config.get("weekly_from")):
+        report_config["weekly_from"] = today
+    report_config.update(daily=body.daily, weekly=body.weekly)
+    channels["reports"] = report_config
+    ctx.tenant.discord_channels = channels
+    return {"daily": body.daily, "weekly": body.weekly}
+
+
+@router.post("/store/discord/channels/{channel}/test")
+async def test_discord_channel(channel: DiscordChannel, ctx: StoreContext = Depends(OWNER)):
+    webhook_url = discord_svc.encrypted_webhook(ctx.tenant, channel)
+    if not webhook_url:
+        raise HTTPException(404, "Connect a Discord webhook for this channel first")
+    if not await discord_svc.send_test(webhook_url, ctx.tenant.name, channel):
+        raise HTTPException(502, "Discord did not accept the test message. Check the webhook URL and try again.")
+    return {"sent": True}
+
+
+@router.delete("/store/discord/channels/{channel}")
+async def remove_discord_channel(channel: DiscordChannel, ctx: StoreContext = Depends(OWNER)):
+    channels = dict(ctx.tenant.discord_channels or {})
+    channels.pop(channel, None)
+    ctx.tenant.discord_channels = channels
+    return {"configured": False}
+
+
 @router.patch("/store/settings", response_model=StoreOut)
 async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER), db: AsyncSession = Depends(get_db)):
     data = body.model_dump(exclude_unset=True)
+    if "khalti_secret_key" in data:
+        secret = data.pop("khalti_secret_key")
+        if secret:
+            try:
+                ctx.tenant.khalti_secret_encrypted = encrypt_payment_secret(secret.strip())
+            except ValueError as exc:
+                raise HTTPException(503, str(exc)) from exc
+        elif body.khalti_enabled:
+            raise HTTPException(422, "Enter the Khalti secret key to enable online payments")
+    if body.khalti_enabled is True and not (data.get("khalti_public_key") or ctx.tenant.khalti_public_key):
+        raise HTTPException(422, "Enter a Khalti public key before enabling online payments")
+    if body.khalti_enabled is True and not (body.khalti_secret_key or ctx.tenant.khalti_secret_encrypted):
+        raise HTTPException(422, "Enter both Khalti keys before enabling online payments")
+    if body.khalti_enabled is False:
+        data["khalti_enabled"] = False
+    if body.khalti_public_key is not None:
+        data["khalti_public_key"] = body.khalti_public_key.strip() or None
+    if body.payment_mode in ("khalti", "both"):
+        configured = body.khalti_enabled is True or (ctx.tenant.khalti_enabled and body.khalti_enabled is not False)
+        has_secret = bool(body.khalti_secret_key or ctx.tenant.khalti_secret_encrypted)
+        has_public = bool((data.get("khalti_public_key") if "khalti_public_key" in data else ctx.tenant.khalti_public_key))
+        if not configured or not has_secret or not has_public:
+            raise HTTPException(422, "Connect Khalti with both keys before offering it at checkout")
     # premium settings: only checked when they actually change
     if data.get("free_shipping_over") is not None and data["free_shipping_over"] != ctx.tenant.free_shipping_over:
         await plans.ensure_feature(db, ctx.tenant, "free_shipping")
@@ -89,6 +217,7 @@ async def update_settings(body: StoreSettings, ctx: StoreContext = Depends(OWNER
         media.check_own_media(ctx.tenant.id, [data["theme"]["banner_url"]])
     for k, v in data.items():
         setattr(ctx.tenant, k, v)
+    redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
     return ctx.tenant
 
 
@@ -98,6 +227,8 @@ async def delete_store(body: StoreDeleteIn, ctx: StoreContext = Depends(OWNER), 
     if body.confirm.strip().lower() != ctx.tenant.slug:
         raise HTTPException(422, f"Type {ctx.tenant.slug} to confirm")
     tenant_id = ctx.tenant.id
+    redis_cache.defer_invalidation(db, tenant_id, "site")
+    redis_cache.defer_invalidation(db, tenant_id, "catalog")
     async with bypass_rls(db):
         await db.execute(delete(Tenant).where(Tenant.id == tenant_id))  # child rows go with it (ON DELETE CASCADE)
     await db.commit()

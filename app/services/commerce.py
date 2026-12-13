@@ -1,5 +1,6 @@
 """Cart pricing (proposal 3.4.2) and order placement with stock reservation (3.4.3)."""
 import secrets
+from collections import defaultdict
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -113,6 +114,10 @@ async def place_order(db: AsyncSession, tenant: Tenant, cart: Cart, form: Checko
     rows = await _rows(db, cart)
     if not rows:
         raise HTTPException(422, "Your cart is empty")
+    if form.payment_method == "cod" and tenant.payment_mode == "khalti":
+        raise HTTPException(422, "This store accepts Khalti payments only")
+    if form.payment_method == "khalti" and (tenant.payment_mode not in ("khalti", "both") or not tenant.khalti_enabled or not tenant.khalti_secret_encrypted):
+        raise HTTPException(422, "This store does not accept Khalti payments")
 
     # Lock inventory rows in a stable order so two checkouts cannot sell the last unit twice.
     variant_ids = sorted(v.id for _, v, _ in rows)
@@ -147,6 +152,7 @@ async def place_order(db: AsyncSession, tenant: Tenant, cart: Cart, form: Checko
     order = Order(
         tenant_id=tenant.id, number=number, customer_name=form.name, phone=form.phone, email=form.email,
         address=form.address, city=form.city, notes=form.notes, subtotal=subtotal, shipping=ship, total=subtotal + ship,
+        payment_method=form.payment_method,
     )
     for item, v, p in rows:
         order.items.append(OrderItem(
@@ -158,7 +164,9 @@ async def place_order(db: AsyncSession, tenant: Tenant, cart: Cart, form: Checko
         if inv and inv.track_inventory:
             inv.reserved += item.quantity
     db.add(order)
-    cart.status = CartStatus.converted
+    # An online initiation failure must leave the cart usable for retry or COD.
+    if form.payment_method == "cod":
+        cart.status = CartStatus.converted
     await db.flush()
     return order
 
@@ -194,3 +202,31 @@ async def change_status(db: AsyncSession, order: Order, new: OrderStatus) -> Ord
     order.status = new
     await db.flush()
     return order
+
+
+async def change_status_many(db: AsyncSession, orders: list[Order], new: OrderStatus) -> tuple[list[int], list[int]]:
+    """Apply a bulk status change with one inventory read and one flush, not one per order."""
+    eligible = [order for order in orders if new in TRANSITIONS[order.status]]
+    skipped = [order.number for order in orders if order not in eligible]
+    release: dict = defaultdict(int)
+    if new in (OrderStatus.cancelled, OrderStatus.delivered):
+        for order in eligible:
+            for item in order.items:
+                if item.variant_id:
+                    release[item.variant_id] += item.quantity
+        if release:
+            inventory = (await db.execute(
+                select(InventoryItem).where(InventoryItem.variant_id.in_(release)).order_by(InventoryItem.id).with_for_update()
+            )).scalars().all()
+            for item in inventory:
+                if item.track_inventory:
+                    quantity = release[item.variant_id]
+                    item.reserved = max(item.reserved - quantity, 0)
+                    if new == OrderStatus.delivered:
+                        item.on_hand = max(item.on_hand - quantity, 0)
+    for order in eligible:
+        if new == OrderStatus.delivered:
+            order.payment_status = PaymentStatus.paid
+        order.status = new
+    await db.flush()
+    return [order.number for order in eligible], skipped

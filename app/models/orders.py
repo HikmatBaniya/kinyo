@@ -51,7 +51,11 @@ class CartItem(IdMixin, TenantOwned, Base):
 
 class Order(IdMixin, TimestampMixin, TenantOwned, Base):
     __tablename__ = "kinyo_orders"
-    __table_args__ = (UniqueConstraint("tenant_id", "number"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "number"),
+        Index("ix_kinyo_orders_tenant_created_number", "tenant_id", "created_at", "number"),
+        Index("ix_kinyo_orders_tenant_status_number", "tenant_id", "status", "number"),
+    )
 
     number: Mapped[int] = mapped_column(Integer)
     status: Mapped[OrderStatus] = mapped_column(
@@ -69,6 +73,9 @@ class Order(IdMixin, TimestampMixin, TenantOwned, Base):
     subtotal: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     shipping: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    payment_method: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
+    payment_reference: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True)
+    payment_checkout_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan", lazy="selectin")
 

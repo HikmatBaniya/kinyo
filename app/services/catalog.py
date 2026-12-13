@@ -242,12 +242,16 @@ def filtered(
 
 
 async def facets(db: AsyncSession) -> tuple[dict[str, int], list[str], list[str]]:
-    rows = (await db.execute(select(Product.status, func.count()).group_by(Product.status))).all()
-    counts = {s.value: 0 for s in ProductStatus} | {st.value: n for st, n in rows}
+    brands_q = select(Product.brand).where(Product.brand != "").distinct().subquery()
+    tags_q = select(func.jsonb_array_elements_text(Product.tags).label("tag")).distinct().subquery()
+    row = (await db.execute(select(
+        *(func.count().filter(Product.status == status) for status in ProductStatus),
+        select(func.array_agg(brands_q.c.brand)).scalar_subquery(),
+        select(func.array_agg(tags_q.c.tag)).scalar_subquery(),
+    ).select_from(Product))).one()
+    counts = {status.value: int(row[index] or 0) for index, status in enumerate(ProductStatus)}
     counts["all"] = counts["draft"] + counts["published"]  # "All" hides archived, like the default list
-    brands = [b for (b,) in (await db.execute(select(Product.brand).where(Product.brand != "").distinct().order_by(Product.brand))).all()]
-    tag_rows = (await db.execute(select(func.jsonb_array_elements_text(Product.tags).label("t")).distinct())).all()
-    return counts, brands, sorted(t for (t,) in tag_rows)
+    return counts, sorted(row[len(ProductStatus)] or []), sorted(row[len(ProductStatus) + 1] or [])
 
 
 # ---------------------------------------------------------------- storefront filters
@@ -310,26 +314,29 @@ def apply_sort(stmt: Select, sort: str) -> Select:
 async def storefront_facets(db: AsyncSession, filtered: Select) -> dict:
     """What the filter bar can offer, over all published products, plus how many match the current filters."""
     base = select(Product.id).where(Product.status == ProductStatus.published).subquery()
-    price = (await db.execute(
-        select(func.min(ProductVariant.price), func.max(ProductVariant.price)).where(ProductVariant.product_id.in_(select(base.c.id)))
-    )).one()
+    price = select(func.min(ProductVariant.price).label("min"), func.max(ProductVariant.price).label("max")) \
+        .join(Product, Product.id == ProductVariant.product_id).where(Product.status == ProductStatus.published).subquery()
     cols = (await db.execute(
         select(Collection.slug, Collection.title, func.count(ProductCollection.product_id))
         .join(ProductCollection, ProductCollection.collection_id == Collection.id)
         .where(ProductCollection.product_id.in_(select(base.c.id)))
         .group_by(Collection.id).order_by(Collection.title)
     )).all()
-    pub = select(Product).where(Product.status == ProductStatus.published)
-    total_all = (await db.execute(select(func.count()).select_from(pub.subquery()))).scalar_one()
-    sale = (await db.execute(select(func.count()).select_from(pub.where(on_sale_clause()).subquery()))).scalar_one()
-    avail = (await db.execute(select(func.count()).select_from(pub.where(available_clause()).subquery()))).scalar_one()
-    total = (await db.execute(select(func.count()).select_from(filtered.subquery()))).scalar_one()
+    pub = select(Product.id).where(Product.status == ProductStatus.published)
+    metrics = (await db.execute(select(
+        price.c.min,
+        price.c.max,
+        select(func.count()).select_from(pub.subquery()).scalar_subquery(),
+        select(func.count()).select_from(pub.where(on_sale_clause()).subquery()).scalar_subquery(),
+        select(func.count()).select_from(pub.where(available_clause()).subquery()).scalar_subquery(),
+        select(func.count()).select_from(filtered.with_only_columns(Product.id, maintain_column_froms=True).order_by(None).subquery()).scalar_subquery(),
+    ))).one()
     return {
-        "total": total,
-        "total_all": total_all,
+        "total": metrics[5],
+        "total_all": metrics[2],
         "collections": [{"slug": s, "title": t, "count": n} for s, t, n in cols],
-        "price_min": price[0],
-        "price_max": price[1],
-        "on_sale_count": sale,
-        "in_stock_count": avail,
+        "price_min": metrics[0],
+        "price_max": metrics[1],
+        "on_sale_count": metrics[3],
+        "in_stock_count": metrics[4],
     }

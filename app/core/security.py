@@ -4,10 +4,29 @@ from uuid import UUID
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 from app.core.config import get_settings
 
 _hasher = PasswordHasher()
+
+
+def encrypt_payment_secret(secret: str) -> str:
+    """Encrypt a tenant-owned payment or integration secret with the deployment key."""
+    key = get_settings().payment_secrets_key
+    if not get_settings().payment_secrets_key_valid:
+        raise ValueError("PAYMENT_SECRETS_KEY must be a valid Fernet key")
+    return Fernet(key.encode()).encrypt(secret.encode()).decode()
+
+
+def decrypt_payment_secret(value: str) -> str:
+    key = get_settings().payment_secrets_key
+    if not get_settings().payment_secrets_key_valid:
+        raise ValueError("PAYMENT_SECRETS_KEY must be a valid Fernet key")
+    try:
+        return Fernet(key.encode()).decrypt(value.encode()).decode()
+    except InvalidToken as exc:
+        raise ValueError("Stored payment secret cannot be decrypted") from exc
 
 
 def hash_password(password: str) -> str:

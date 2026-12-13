@@ -58,14 +58,13 @@ async def slug_status(db: AsyncSession, slug: str) -> tuple[bool, str | None, st
     blocked = RESERVED | await platform.reserved(db)
     if slug in blocked:
         return False, "This address is reserved", None
-    taken = lambda s: select(Tenant.id).where(Tenant.slug == s)  # noqa: E731
-    if not (await db.execute(taken(slug))).first():
+    candidates = [f"{slug[:36]}-{n}" for n in range(2, 50)]
+    available_candidates = [candidate for candidate in candidates if SLUG_RE.match(candidate) and candidate not in blocked]
+    existing = set((await db.scalars(select(Tenant.slug).where(Tenant.slug.in_([slug, *available_candidates])))).all())
+    if slug not in existing:
         return True, None, None
-    for n in range(2, 50):
-        alt = f"{slug[:36]}-{n}"
-        if SLUG_RE.match(alt) and alt not in blocked and not (await db.execute(taken(alt))).first():
-            return False, "This address is already taken", alt
-    return False, "This address is already taken", None
+    suggestion = next((candidate for candidate in available_candidates if candidate not in existing), None)
+    return False, "This address is already taken", suggestion
 
 
 async def create_store(db: AsyncSession, owner_id: UUID, name: str, slug: str) -> Tenant:

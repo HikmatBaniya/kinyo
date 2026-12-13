@@ -15,6 +15,7 @@ from app.models import InventoryItem, Order, OrderStatus, PaymentStatus, Product
 from app.schemas import OrderOut, StatusIn
 from app.services import plans
 from app.services import analytics, commerce
+from app.services import redis_cache
 from app.services import orders as svc
 
 router = APIRouter(prefix="/store", tags=["orders"])
@@ -67,9 +68,8 @@ async def order_page(
     ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db),
 ):
     conds = f.conds()
-    total = await db.scalar(select(func.count()).select_from(Order).where(*conds))
     rows = (await db.execute(svc.query(f.sort, conds).offset((page - 1) * size).limit(size))).scalars().all()
-    return {"items": rows, "total": total, **await svc.summary(db, f.conds(with_status=False)), "cities": await svc.cities(db)}
+    return {"items": rows, **await svc.summary(db, f.conds(with_status=False), total_conds=conds), "cities": await svc.cities(db)}
 
 
 @router.get("/orders/export")
@@ -94,14 +94,10 @@ async def export_orders(
 @router.post("/orders/bulk-status")
 async def bulk_status(body: BulkStatus, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """Moves each order that can make the step; reports the ones that can't instead of failing the batch."""
-    orders = (await db.execute(select(Order).where(Order.id.in_(body.ids)).order_by(Order.number))).scalars().all()
-    done, skipped = [], []
-    for o in orders:
-        if body.status in commerce.TRANSITIONS[o.status]:
-            await commerce.change_status(db, o, body.status)
-            done.append(o.number)
-        else:
-            skipped.append(o.number)
+    orders = (await db.execute(select(Order).where(Order.id.in_(body.ids)).order_by(Order.number).with_for_update())).scalars().all()
+    done, skipped = await commerce.change_status_many(db, orders, body.status)
+    if done:
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
     return {"updated": done, "skipped": skipped}
 
 
@@ -118,20 +114,24 @@ async def set_status(oid: UUID, body: StatusIn, ctx: StoreContext = Depends(stor
     order = await db.get(Order, oid)
     if not order:
         raise HTTPException(404, "Order not found")
-    return await commerce.change_status(db, order, body.status)
+    result = await commerce.change_status(db, order, body.status)
+    if body.status in (OrderStatus.cancelled, OrderStatus.delivered):
+        redis_cache.defer_invalidation(db, ctx.tenant.id, "catalog")
+    return result
 
 
 @router.get("/overview")
 async def overview(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
-    count = lambda q: db.scalar(q)  # noqa: E731
-    pending = await count(select(func.count()).select_from(Order).where(Order.status == OrderStatus.pending))
-    active = await count(select(func.count()).select_from(Order).where(Order.status.in_([OrderStatus.confirmed, OrderStatus.out_for_delivery])))
-    revenue = await count(select(func.coalesce(func.sum(Order.total), 0)).where(Order.status == OrderStatus.delivered))
-    published = await count(select(func.count()).select_from(Product).where(Product.status == ProductStatus.published))
-    drafts = await count(select(func.count()).select_from(Product).where(Product.status == ProductStatus.draft))
-    low = await count(select(func.count()).select_from(InventoryItem).where(
-        InventoryItem.track_inventory.is_(True), InventoryItem.on_hand - InventoryItem.reserved <= 3))
-    return {"pending_orders": pending, "open_orders": active, "revenue": revenue, "published": published, "drafts": drafts, "low_stock": low}
+    pending = select(func.count()).select_from(Order).where(Order.status == OrderStatus.pending).scalar_subquery()
+    active = select(func.count()).select_from(Order).where(Order.status.in_([OrderStatus.confirmed, OrderStatus.out_for_delivery])).scalar_subquery()
+    revenue = select(func.coalesce(func.sum(Order.total), 0)).where(Order.status == OrderStatus.delivered).scalar_subquery()
+    published = select(func.count()).select_from(Product).where(Product.status == ProductStatus.published).scalar_subquery()
+    drafts = select(func.count()).select_from(Product).where(Product.status == ProductStatus.draft).scalar_subquery()
+    low = select(func.count()).select_from(InventoryItem).where(
+        InventoryItem.track_inventory.is_(True), InventoryItem.on_hand - InventoryItem.reserved <= 3
+    ).scalar_subquery()
+    row = (await db.execute(select(pending, active, revenue, published, drafts, low))).one()
+    return {"pending_orders": row[0], "open_orders": row[1], "revenue": row[2], "published": row[3], "drafts": row[4], "low_stock": row[5]}
 
 
 @router.get("/analytics")

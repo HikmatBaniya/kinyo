@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
@@ -95,6 +95,8 @@ class StoreOut(ORM):
     logo_url: str | None = None
     shipping_fee: Decimal = Decimal("0")
     free_shipping_over: Decimal | None = None
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
+    khalti_enabled: bool = False
 
 
 class MyStoreOut(StoreOut):
@@ -181,6 +183,37 @@ class StoreSettings(BaseModel):
     shipping_fee: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     free_shipping_over: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
     theme: Theme | None = None
+    payment_mode: Literal["cod", "khalti", "both"] | None = None
+    khalti_enabled: bool | None = None
+    khalti_public_key: str | None = Field(None, max_length=300)
+    khalti_secret_key: str | None = Field(None, max_length=300)
+
+
+class PaymentSettingsOut(BaseModel):
+    khalti_enabled: bool
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
+    khalti_public_key: str | None = None
+    has_khalti_secret: bool = False
+
+
+class DiscordChannelsOut(BaseModel):
+    channels: dict[str, bool]
+    daily_reports: bool = True
+    weekly_reports: bool = False
+
+
+DiscordChannel = Literal["basic", "orders", "payments", "system_alerts", "reports"]
+
+
+class DiscordWebhookIn(BaseModel):
+    webhook_url: Any = Field(json_schema_extra={"type": "string", "writeOnly": True})
+    daily_reports: bool = True
+    weekly_reports: bool = False
+
+
+class DiscordReportScheduleIn(BaseModel):
+    daily: bool
+    weekly: bool
 
 
 class FacetCollection(BaseModel):
@@ -212,6 +245,7 @@ class PublicStore(ORM):
     logo_url: str | None = None
     shipping_fee: Decimal = Decimal("0")
     free_shipping_over: Decimal | None = None
+    payment_mode: Literal["cod", "khalti", "both"] = "cod"
 
 
 class MemberInvite(BaseModel):
@@ -419,6 +453,39 @@ class ProductOut(BaseModel):
         )
 
 
+class StorefrontCardVariant(BaseModel):
+    id: UUID
+    price: Decimal
+    on_hand: int
+    reserved: int
+    track_inventory: bool
+
+
+class StorefrontCardOut(BaseModel):
+    """Only the fields required to render a public product card."""
+    id: UUID
+    title: str
+    slug: str
+    images: list[str]
+    variants: list[StorefrontCardVariant]
+
+    @classmethod
+    def from_product(cls, p) -> "StorefrontCardOut":
+        return cls(
+            id=p.id,
+            title=p.title,
+            slug=p.slug,
+            images=p.images or [],
+            variants=[StorefrontCardVariant(
+                id=v.id,
+                price=v.price,
+                on_hand=v.inventory.on_hand if v.inventory else 0,
+                reserved=v.inventory.reserved if v.inventory else 0,
+                track_inventory=v.inventory.track_inventory if v.inventory else False,
+            ) for v in p.variants],
+        )
+
+
 class ProductPage(BaseModel):
     items: list[ProductOut]
     total: int
@@ -494,6 +561,7 @@ class CheckoutIn(BaseModel):
     address: str = Field(min_length=3, max_length=300)
     city: str = Field(min_length=2, max_length=80)
     notes: str = Field("", max_length=500)
+    payment_method: Literal["cod", "khalti"] = "cod"
 
     @field_validator("phone")
     @classmethod
@@ -519,6 +587,7 @@ class OrderOut(ORM):
     number: int
     status: OrderStatus
     payment_status: PaymentStatus
+    payment_method: str = "cod"
     customer_name: str
     phone: str
     email: str | None
@@ -583,3 +652,20 @@ class PlatformSettingsIn(BaseModel):
     reserved_slugs: list[str] = Field(default_factory=list, max_length=500)
     announcement: str = Field("", max_length=300)
     announcement_tone: Literal["info", "warning"] = "info"
+    payments_enabled: bool = False
+    khalti_enabled: bool = False
+    esewa_enabled: bool = False
+
+
+class PaymentStartIn(BaseModel):
+    plan_id: UUID
+    provider: Literal["khalti", "esewa"]
+
+
+class ManualPaymentIn(BaseModel):
+    tenant_id: UUID
+    plan_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    term_months: int = Field(default=1, ge=1, le=24)
+    reference: str = Field(min_length=3, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{2,159}$")
+    note: str = Field(default="", max_length=300)

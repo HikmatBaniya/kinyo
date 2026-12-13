@@ -75,11 +75,13 @@ async def storefront_tenant(
 ) -> Tenant:
     """Public storefront request: Section 3.4.1 tenant resolution (by Host, or by slug in path mode)."""
     if get_settings().routing_mode == "path" and x_store_slug:
-        async with bypass_rls(db):
+        # The next operation sets the resolved tenant immediately, so keep the
+        # bypass transaction-local setting until set_tenant replaces it.
+        async with bypass_rls(db, restore=False):
             res = await tenant_service.resolve_slug(db, x_store_slug)
     else:
         host = x_store_host or request.headers.get("host", "")
-        async with bypass_rls(db):
+        async with bypass_rls(db, restore=False):
             res = await tenant_service.resolve_host(db, host)
     if res.kind != "storefront" or res.tenant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Store not found")

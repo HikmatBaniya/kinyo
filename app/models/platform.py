@@ -81,8 +81,16 @@ class Tenant(IdMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("kinyo_plans.id", ondelete="SET NULL"), nullable=True
     )
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    plan_reminders_sent: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # Each category has its own Discord webhook token, encrypted with PAYMENT_SECRETS_KEY.
+    discord_channels: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    discord_report_sends: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     # Per-store exceptions set by the superadmin: {"exports": true} turns a feature on whatever the plan says.
     feature_overrides: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    payment_mode: Mapped[str] = mapped_column(String(20), default="cod", server_default="cod")
+    khalti_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    khalti_public_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    khalti_secret_encrypted: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
 
 
@@ -149,4 +157,7 @@ class PlatformSettings(Base):
     reserved_slugs: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     announcement: Mapped[str] = mapped_column(String(300), default="", server_default="")
     announcement_tone: Mapped[str] = mapped_column(String(10), default="info", server_default="info")
+    payments_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    khalti_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    esewa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text("now()"), onupdate=text("now()"))

@@ -5,6 +5,7 @@ dnspython==2.9.2
 email-validator==2.4.0
 openpyxl==3.1.5
 fastapi==0.165.0
+cryptography==46.0.3
 greenlet==3.5.6
 httpx==0.29.0
 pillow==13.0.0
@@ -16,5 +17,6 @@ pytest==9.2.0
 pytest-asyncio==1.5.0
 python-multipart==0.0.34
 python-slugify==9.2.0
+redis==8.2.0
 SQLAlchemy==2.1.9
 uvicorn==0.55.0

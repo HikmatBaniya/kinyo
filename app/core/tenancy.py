@@ -44,16 +44,31 @@ async def set_tenant(session: AsyncSession, tenant_id: UUID | None) -> None:
 
 
 @asynccontextmanager
-async def bypass_rls(session: AsyncSession):
+async def bypass_rls(session: AsyncSession, *, restore: bool = True):
     """Platform-level access (host resolution, admin, login). Never used for tenant request handling."""
     prev = _bypass.get()
     _bypass.set(True)
-    await _apply(session)
     try:
+        # Apply bypass inside the try so failures here still restore the contextvar.
+        # On a fresh session, after_begin applies the bypass setting as the first
+        # statement begins. Avoid issuing the same set_config twice.
+        if session.in_transaction():
+            await _apply(session)
         yield
-    finally:
+    except BaseException:
         _bypass.set(prev)
-        await _apply(session)
+        # A failed SQL statement leaves PostgreSQL's transaction unusable. Roll
+        # it back here so the original exception survives and tenant-local
+        # settings are cleared before a caller handles or re-raises the error.
+        await session.rollback()
+        raise
+    finally:
+        if _bypass.get():
+            _bypass.set(prev)
+            if restore:
+                # On successful exits the transaction is healthy, so restore RLS
+                # immediately. If this fails, surface the database error.
+                await _apply(session)
 
 
 @event.listens_for(Session, "after_begin")

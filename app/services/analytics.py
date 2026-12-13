@@ -32,34 +32,47 @@ def _delta(now: float, before: float) -> float | None:
     return None if not before else round((now - before) / before * 100, 1)
 
 
-async def _totals(db: AsyncSession, start: datetime, end: datetime) -> dict:
-    o = (await db.execute(
-        select(func.count(), func.coalesce(func.sum(Order.total), 0))
-        .where(REAL, Order.created_at >= start, Order.created_at < end)
-    )).one()
-    visitors = await db.scalar(
-        select(func.count(distinct(PageView.visitor_id))).where(PageView.created_at >= start, PageView.created_at < end)
-    ) or 0
-    orders, sales = o[0], float(o[1])
-    return {
+async def _totals(db: AsyncSession, start: datetime, end: datetime, include_product_viewers: bool = False) -> dict:
+    orders = select(func.count()).select_from(Order).where(REAL, Order.created_at >= start, Order.created_at < end).scalar_subquery()
+    sales = select(func.coalesce(func.sum(Order.total), 0)).where(REAL, Order.created_at >= start, Order.created_at < end).scalar_subquery()
+    visits = select(func.count(distinct(PageView.visitor_id))).where(PageView.created_at >= start, PageView.created_at < end).scalar_subquery()
+    product_views = select(func.count(distinct(PageView.visitor_id))).where(
+        PageView.created_at >= start, PageView.created_at < end, PageView.path.like("/products/%")
+    ).scalar_subquery()
+    stmt = select(orders, sales, visits)
+    if include_product_viewers:
+        stmt = stmt.add_columns(product_views)
+    o = (await db.execute(stmt)).one()
+    order_count, sales_amount, visitors = int(o[0] or 0), float(o[1] or 0), int(o[2] or 0)
+    orders, sales = order_count, sales_amount
+    result = {
         "orders": orders, "sales": sales, "visitors": visitors,
         "avg_order": round(sales / orders, 2) if orders else 0,
         "conversion": round(min(orders / visitors * 100, 100), 1) if visitors else None,
     }
+    if include_product_viewers:
+        result["product_viewers"] = int(o[3] or 0)
+    return result
 
 
 async def _series(db: AsyncSession, first: date, last: date, unit: str) -> list[dict]:
     start, end = _utc(first), _utc(last + timedelta(days=1))
     ob, vb = _bucket(Order.created_at, unit), _bucket(PageView.created_at, unit)
-    sales = {r[0].date(): (r[1], float(r[2])) for r in (await db.execute(
-        select(ob, func.count(), func.sum(Order.total)).where(REAL, Order.created_at >= start, Order.created_at < end).group_by(ob))).all()}
-    visits = {r[0].date(): r[1] for r in (await db.execute(
-        select(vb, func.count(distinct(PageView.visitor_id))).where(PageView.created_at >= start, PageView.created_at < end).group_by(vb))).all()}
+    sales = select(ob.label("bucket"), func.count().label("orders"), func.coalesce(func.sum(Order.total), 0).label("sales")) \
+        .where(REAL, Order.created_at >= start, Order.created_at < end).group_by(ob).subquery()
+    visits = select(vb.label("bucket"), func.count(distinct(PageView.visitor_id)).label("visitors")) \
+        .where(PageView.created_at >= start, PageView.created_at < end).group_by(vb).subquery()
+    rows = (await db.execute(
+        select(func.coalesce(sales.c.bucket, visits.c.bucket), sales.c.orders, sales.c.sales, visits.c.visitors)
+        .select_from(sales.join(visits, sales.c.bucket == visits.c.bucket, full=True))
+        .order_by(func.coalesce(sales.c.bucket, visits.c.bucket))
+    )).all()
+    grouped = {row[0].date(): (int(row[1] or 0), float(row[2] or 0), int(row[3] or 0)) for row in rows}
     out, d = [], first if unit == "day" else first - timedelta(days=first.weekday())
     step = timedelta(days=1 if unit == "day" else 7)
     while d <= last:
-        n, amt = sales.get(d, (0, 0.0))
-        out.append({"date": d.isoformat(), "orders": n, "sales": amt, "visitors": visits.get(d, 0)})
+        n, amt, visitors = grouped.get(d, (0, 0.0, 0))
+        out.append({"date": d.isoformat(), "orders": n, "sales": amt, "visitors": visitors})
         d += step
     return out
 
@@ -75,14 +88,21 @@ async def build(db: AsyncSession, days: int = 30, date_from: date | None = None,
     pstart = _utc(prev_first)
     unit = "day" if span <= 120 else "week"
 
-    cur, prev = await _totals(db, start, end), await _totals(db, pstart, start)
+    cur, prev = await _totals(db, start, end, include_product_viewers=True), await _totals(db, pstart, start)
     series, series_prev = await _series(db, first, last, unit), await _series(db, prev_first, prev_last, unit)
     in_range = (Order.created_at >= start, Order.created_at < end)
 
-    status = {r[0].value: r[1] for r in (await db.execute(
-        select(Order.status, func.count()).where(*in_range).group_by(Order.status))).all()}
-    collected = await db.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(Order.status == OrderStatus.delivered, *in_range))
-    to_collect = await db.scalar(select(func.coalesce(func.sum(Order.total), 0)).where(Order.status.in_(OPEN), *in_range))
+    stats = (await db.execute(select(
+        func.count().filter(Order.status == OrderStatus.pending),
+        func.count().filter(Order.status == OrderStatus.confirmed),
+        func.count().filter(Order.status == OrderStatus.out_for_delivery),
+        func.count().filter(Order.status == OrderStatus.delivered),
+        func.count().filter(Order.status == OrderStatus.cancelled),
+        func.coalesce(func.sum(Order.total).filter(Order.status == OrderStatus.delivered), 0),
+        func.coalesce(func.sum(Order.total).filter(Order.status.in_(OPEN)), 0),
+    ).where(*in_range))).one()
+    status = {s.value: int(stats[i]) for i, s in enumerate((OrderStatus.pending, OrderStatus.confirmed, OrderStatus.out_for_delivery, OrderStatus.delivered, OrderStatus.cancelled)) if stats[i]}
+    collected, to_collect = stats[5], stats[6]
     units = await db.scalar(select(func.coalesce(func.sum(OrderItem.quantity), 0)).join(Order, Order.id == OrderItem.order_id).where(REAL, *in_range))
 
     top_products = [{"title": r[0], "units": int(r[1]), "revenue": float(r[2]), "orders": r[3], "image": r[4]} for r in (await db.execute(
@@ -105,8 +125,7 @@ async def build(db: AsyncSession, days: int = 30, date_from: date | None = None,
         .select_from(buyers.join(firsts, firsts.c.k == buyers.c.k)))).one()
 
     # Funnel: storefront visitors → visitors who opened a product → orders.
-    product_viewers = await db.scalar(select(func.count(distinct(PageView.visitor_id))).where(
-        PageView.created_at >= start, PageView.created_at < end, PageView.path.like("/products/%"))) or 0
+    product_viewers = cur["product_viewers"]
 
     # When orders come in: weekday (0 = Monday) × hour, Nepal time.
     local = func.timezone(TZ, Order.created_at)
@@ -205,29 +224,22 @@ async def locations(db: AsyncSession, days: int = 30, date_from: date | None = N
     city = func.lower(func.trim(Order.city))
     rows = (await db.execute(
         select(city, func.count().filter(REAL), func.coalesce(func.sum(Order.total).filter(REAL), 0),
-               func.count().filter(Order.status == OrderStatus.cancelled), func.count().filter(Order.status == OrderStatus.delivered))
+               func.count().filter(Order.status == OrderStatus.cancelled), func.count().filter(Order.status == OrderStatus.delivered),
+               func.array_agg(distinct(PHONE)).filter(REAL))
         .where(Order.created_at >= start, Order.created_at < end).group_by(city)
     )).all()
-    # distinct buyers per city, to count customers per district without double counting across spellings
-    buyers = (await db.execute(select(city, PHONE).where(REAL, Order.created_at >= start, Order.created_at < end).distinct())).all()
 
     blank = lambda: {"orders": 0, "sales": 0.0, "cancelled": 0, "delivered": 0, "customers": set()}  # noqa: E731
     by_d, by_p, unknown, cities = {}, {}, blank(), []
-    where = {}
-    for c, n, amt, canc, deliv in rows:
+    for c, n, amt, canc, deliv, phones in rows:
         d = nepal.district_for(c)
         p = nepal.province_for(d)
-        where[c] = (d, p)
         for bucket in ([by_d.setdefault(d, blank()), by_p.setdefault(p, blank())] if d else [unknown]):
             bucket["orders"] += n; bucket["sales"] += float(amt); bucket["cancelled"] += canc; bucket["delivered"] += deliv
+            bucket["customers"].update(phones or [])
         if n:
             cities.append({"city": (c or "").title() or "(blank)", "district": d, "province": nepal.PROVINCES.get(p) if p else None,
                            "orders": n, "sales": float(amt)})
-    for c, phone in buyers:
-        d, p = where.get(c, (None, None))
-        for bucket in ([by_d[d], by_p[p]] if d else [unknown]):
-            bucket["customers"].add(phone)
-
     total_sales = sum(b["sales"] for b in by_p.values()) + unknown["sales"]
 
     def out(b: dict) -> dict:

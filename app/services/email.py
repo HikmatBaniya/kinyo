@@ -106,3 +106,19 @@ def password_reset(name: str, url: str, minutes: int) -> tuple[str, str, str]:
     t = (f"Hi {name},\n\nSomeone asked to reset the password for your Kinyo account.\n\nChoose a new password: {url}\n\n"
          f"This link works once and expires in {minutes} minutes. If you didn't ask for this, ignore this email.")
     return subject, h, t
+
+
+def subscription_reminder(name: str, store: str, plan: str, ends_on: str, days: int, url: str) -> tuple[str, str, str]:
+    e = html.escape
+    when = "today" if days == 0 else f"in {days} days"
+    subject = f"{store}'s Kinyo plan ends {when}"
+    h = _layout(
+        f"Your {e(plan)} plan ends {when}",
+        [f"Hi {e(name)},", f"The Kinyo subscription for <b>{e(store)}</b> ends on <b>{e(ends_on)}</b>. Renew it before then to keep the plan features and limits you use.", "Kinyo subscriptions do not renew automatically. You can review available plans and pay from Billing."],
+        ("Review subscription", url),
+        "If you have already renewed, you can ignore this reminder.",
+    )
+    t = (f"Hi {name},\n\nThe Kinyo subscription for {store} ends on {ends_on}. Renew it before then to keep the plan features and limits you use.\n"
+         f"Kinyo subscriptions do not renew automatically. Review available plans and pay from Billing: {url}\n\n"
+         "If you have already renewed, you can ignore this reminder.")
+    return subject, h, t
