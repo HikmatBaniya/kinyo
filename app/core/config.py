@@ -1,7 +1,7 @@
 from functools import lru_cache
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     esewa_form_url: str = "https://rc-epay.esewa.com.np/api/epay/main/v2/form"
     esewa_status_url: str = "https://rc.esewa.com.np/api/epay/transaction/status/"
     payment_api_url: str = Field(default="http://localhost:8765", validation_alias=AliasChoices("PAYMENT_API_URL", "API_URL"))
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def jwt_secret_must_be_strong(cls, value: str) -> str:
+        if len(value.encode("utf-8")) < 32:
+            raise ValueError("JWT_SECRET must be at least 32 bytes to safely sign HS256 tokens")
+        return value
 
     @property
     def google_enabled(self) -> bool:

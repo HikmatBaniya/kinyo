@@ -202,7 +202,7 @@ class DiscordChannelsOut(BaseModel):
     weekly_reports: bool = False
 
 
-DiscordChannel = Literal["basic", "orders", "payments", "system_alerts"]
+DiscordChannel = Literal["basic", "orders", "payments", "system_alerts", "reports"]
 
 
 class DiscordWebhookIn(BaseModel):
