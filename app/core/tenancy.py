@@ -44,13 +44,16 @@ async def set_tenant(session: AsyncSession, tenant_id: UUID | None) -> None:
 
 
 @asynccontextmanager
-async def bypass_rls(session: AsyncSession):
+async def bypass_rls(session: AsyncSession, *, restore: bool = True):
     """Platform-level access (host resolution, admin, login). Never used for tenant request handling."""
     prev = _bypass.get()
     _bypass.set(True)
     try:
         # Apply bypass inside the try so failures here still restore the contextvar.
-        await _apply(session)
+        # On a fresh session, after_begin applies the bypass setting as the first
+        # statement begins. Avoid issuing the same set_config twice.
+        if session.in_transaction():
+            await _apply(session)
         yield
     except BaseException:
         _bypass.set(prev)
@@ -62,9 +65,10 @@ async def bypass_rls(session: AsyncSession):
     finally:
         if _bypass.get():
             _bypass.set(prev)
-            # On successful exits the transaction is healthy, so restore RLS
-            # immediately. If this fails, surface the database error.
-            await _apply(session)
+            if restore:
+                # On successful exits the transaction is healthy, so restore RLS
+                # immediately. If this fails, surface the database error.
+                await _apply(session)
 
 
 @event.listens_for(Session, "after_begin")

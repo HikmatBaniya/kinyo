@@ -453,6 +453,39 @@ class ProductOut(BaseModel):
         )
 
 
+class StorefrontCardVariant(BaseModel):
+    id: UUID
+    price: Decimal
+    on_hand: int
+    reserved: int
+    track_inventory: bool
+
+
+class StorefrontCardOut(BaseModel):
+    """Only the fields required to render a public product card."""
+    id: UUID
+    title: str
+    slug: str
+    images: list[str]
+    variants: list[StorefrontCardVariant]
+
+    @classmethod
+    def from_product(cls, p) -> "StorefrontCardOut":
+        return cls(
+            id=p.id,
+            title=p.title,
+            slug=p.slug,
+            images=p.images or [],
+            variants=[StorefrontCardVariant(
+                id=v.id,
+                price=v.price,
+                on_hand=v.inventory.on_hand if v.inventory else 0,
+                reserved=v.inventory.reserved if v.inventory else 0,
+                track_inventory=v.inventory.track_inventory if v.inventory else False,
+            ) for v in p.variants],
+        )
+
+
 class ProductPage(BaseModel):
     items: list[ProductOut]
     total: int

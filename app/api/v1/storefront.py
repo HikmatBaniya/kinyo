@@ -4,6 +4,7 @@ from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload, load_only, noload, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import storefront_tenant
@@ -11,8 +12,8 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import read_preview_token
 from app.core.tenancy import bypass_rls, set_tenant
-from app.models import Collection, Order, PageView, Product, ProductStatus, Tenant
-from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore
+from app.models import Collection, InventoryItem, Order, PageView, Product, ProductStatus, ProductVariant, Tenant
+from app.schemas import TrackIn, CartItemIn, CartOut, CheckoutIn, FacetsOut, PublicCollectionOut, OrderOut, ProductOut, PublicStore, StorefrontCardOut
 from app.services import catalog as catalog_svc
 from app.services import commerce
 from app.services import discord as discord_svc
@@ -73,6 +74,30 @@ async def products(
         return cached.value
     stmt = catalog_svc.apply_sort(f.stmt, sort).limit(limit).offset(offset)
     result = [ProductOut.from_product(p, private=False) for p in (await db.execute(stmt)).scalars().all()]
+    await redis_cache.set_json(t.id, "catalog", key, result, 300, cached.generation)
+    return result
+
+
+@router.get("/products/cards", response_model=list[StorefrontCardOut])
+async def product_cards(
+    request: Request, f: Filters = Depends(), sort: str = Query("featured", pattern="^(featured|newest|price_asc|price_desc)$"),
+    limit: int = Query(24, le=100), offset: int = 0,
+    t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db),
+):
+    """A compact list payload for grids; product descriptions and editing fields stay off the hot path."""
+    key = "product_cards:" + str(request.url.query)
+    cached = await redis_cache.get_json(t.id, "catalog", key)
+    if cached.hit:
+        return cached.value
+    stmt = catalog_svc.apply_sort(f.stmt, sort).limit(limit).offset(offset).options(
+        load_only(Product.id, Product.title, Product.slug, Product.images),
+        noload(Product.collections),
+        selectinload(Product.variants).load_only(ProductVariant.id, ProductVariant.product_id, ProductVariant.price),
+        selectinload(Product.variants).joinedload(ProductVariant.inventory).load_only(
+            InventoryItem.variant_id, InventoryItem.on_hand, InventoryItem.reserved, InventoryItem.track_inventory,
+        ),
+    )
+    result = [StorefrontCardOut.from_product(p) for p in (await db.execute(stmt)).scalars().all()]
     await redis_cache.set_json(t.id, "catalog", key, result, 300, cached.generation)
     return result
 
