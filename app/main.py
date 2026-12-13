@@ -22,6 +22,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Kinyo API", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def cache_immutable_media(request, call_next):
+    response = await call_next(request)
+    # Uploads use unique UUID filenames, so an image URL never points at changed content.
+    if request.url.path.startswith("/media/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origin_list,
