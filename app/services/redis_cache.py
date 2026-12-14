@@ -137,3 +137,24 @@ async def invalidate(tenant_id: UUID | str, namespace: str) -> None:
         await client.incr(version_key)
     except (RedisError, OSError) as exc:
         _warn(exc)
+
+
+_WINDOW_SCRIPT = (
+    "local c = redis.call('INCR', KEYS[1]) "
+    "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+    "return {c, redis.call('TTL', KEYS[1])}"
+)
+
+
+async def count_in_window(key: str, window: int) -> tuple[int, int] | None:
+    """Increment a fixed-window counter. Returns (count, seconds until the window resets),
+    or None when Redis is not configured or unreachable (callers fall back to memory)."""
+    client = _redis()
+    if client is None:
+        return None
+    try:
+        count, ttl = await client.eval(_WINDOW_SCRIPT, 1, f"kinyo:rl:{key}", int(window))
+        return int(count), max(int(ttl), 1)
+    except (RedisError, OSError, ValueError, TypeError) as exc:
+        _warn(exc)
+        return None

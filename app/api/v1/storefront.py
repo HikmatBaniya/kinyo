@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import storefront_tenant
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.ratelimit import enforce
 from app.core.security import read_preview_token
 from app.core.tenancy import bypass_rls, set_tenant
 from app.models import Collection, InventoryItem, Order, PageView, Product, ProductStatus, ProductVariant, Tenant
@@ -149,7 +150,8 @@ async def _cart(db, token):
 
 
 @router.post("/cart", response_model=CartOut, status_code=201)
-async def new_cart(t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def new_cart(request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    await enforce(request, "cart-new", 30, 600)
     return await commerce.view(db, t, await commerce.create_cart(db, t.id))
 
 
@@ -183,7 +185,8 @@ async def delete_coupon(x_cart_token: str | None = Header(None), t: Tenant = Dep
 
 
 @router.post("/checkout", status_code=201)
-async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def checkout(body: CheckoutIn, request: Request, background_tasks: BackgroundTasks, x_cart_token: str | None = Header(None), t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+    await enforce(request, "checkout", 20, 600)
     cart = await _cart(db, x_cart_token)
     order = await commerce.place_order(db, t, cart, body)
     redis_cache.defer_invalidation(db, t.id, "catalog")
@@ -207,8 +210,9 @@ async def checkout(body: CheckoutIn, background_tasks: BackgroundTasks, x_cart_t
 
 
 @router.get("/orders/{number}/payment")
-async def order_payment(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def order_payment(number: int, phone: str, request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     """Verify an online order payment using the order number and checkout phone."""
+    await enforce(request, "order-lookup", 60, 600)
     order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
     if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
         raise HTTPException(404, "No order matches that number and phone")
@@ -216,8 +220,9 @@ async def order_payment(number: int, phone: str, t: Tenant = Depends(storefront_
 
 
 @router.post("/orders/{number}/payment/checkout")
-async def retry_order_payment(number: int, phone: str, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def retry_order_payment(number: int, phone: str, request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     """Create a fresh Khalti checkout after a customer cancelled or left the previous attempt."""
+    await enforce(request, "order-lookup", 60, 600)
     order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
     if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
         raise HTTPException(404, "No order matches that number and phone")
@@ -279,8 +284,9 @@ async def khalti_return(order: int, store: str, request: Request, background_tas
 
 
 @router.get("/orders/{number}", response_model=OrderOut)
-async def track_order(number: int, phone: str, background_tasks: BackgroundTasks, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def track_order(number: int, phone: str, request: Request, background_tasks: BackgroundTasks, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     """Customers look up an order with its number and the phone used at checkout."""
+    await enforce(request, "order-lookup", 60, 600)
     order = (await db.execute(select(Order).where(Order.number == number))).scalar_one_or_none()
     if not order or re.sub(r"\D", "", order.phone)[-9:] != re.sub(r"\D", "", phone)[-9:]:
         raise HTTPException(404, "No order matches that number and phone")
@@ -297,6 +303,7 @@ async def track_order(number: int, phone: str, background_tasks: BackgroundTasks
 
 
 @router.post("/track", status_code=204)
-async def track(body: TrackIn, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
+async def track(body: TrackIn, request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db)):
     """Counts a storefront page view. Stores only a random browser id and the path."""
+    await enforce(request, "track", 120, 60)
     db.add(PageView(tenant_id=t.id, visitor_id=body.visitor, path=body.path))
