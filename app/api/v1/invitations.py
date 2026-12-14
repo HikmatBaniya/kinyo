@@ -1,12 +1,13 @@
 """Answering a team invitation: from the emailed link, or from the dashboard after signing up."""
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import current_user
 from app.core.database import get_db
+from app.core.ratelimit import enforce
 from app.core.security import create_access_token, hash_password
 from app.core.tenancy import bypass_rls
 from app.models import User
@@ -17,7 +18,8 @@ router = APIRouter(tags=["invitations"])
 
 
 @router.get("/invitations/{token}", response_model=InvitePublicOut)
-async def view(token: str, db: AsyncSession = Depends(get_db)):
+async def view(token: str, request: Request, db: AsyncSession = Depends(get_db)):
+    await enforce(request, "invite-view", 60, 600)
     inv, store = await team.find_by_token(db, token)
     async with bypass_rls(db):
         exists = (await db.execute(select(User.id).where(User.email == inv.email))).first() is not None
@@ -35,8 +37,9 @@ async def accept(token: str, user: User = Depends(current_user), db: AsyncSessio
 
 
 @router.post("/invitations/{token}/register", response_model=InviteAcceptedOut, status_code=201)
-async def register_and_accept(token: str, body: InviteRegisterIn, db: AsyncSession = Depends(get_db)):
+async def register_and_accept(token: str, body: InviteRegisterIn, request: Request, db: AsyncSession = Depends(get_db)):
     """New to Kinyo: the link proves the email, so create the account and join in one step."""
+    await enforce(request, "register", 5, 3600)
     inv, store = await team.find_by_token(db, token)
     team.ensure_open(inv)
     async with bypass_rls(db):

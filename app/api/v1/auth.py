@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import current_user
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.ratelimit import enforce
 from app.core.security import (
     RESET_MINUTES, create_access_token, create_reset_token, hash_password, read_reset_token, reset_token_matches, verify_password,
 )
@@ -24,10 +25,12 @@ from app.services import media
 from app.services import email as mail
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+_DUMMY_HASH = hash_password("kinyo-timing-equaliser")
 
 
 @router.post("/register", response_model=TokenOut, status_code=201)
-async def register(body: RegisterIn, db: AsyncSession = Depends(get_db)):
+async def register(body: RegisterIn, request: Request, db: AsyncSession = Depends(get_db)):
+    await enforce(request, "register", 5, 3600)
     email = body.email.lower()
     if not await platform.signups_open(db):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "New sign-ups are closed right now. Ask a store owner for an invitation.")
@@ -40,12 +43,17 @@ async def register(body: RegisterIn, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenOut)
-async def login(body: LoginIn, db: AsyncSession = Depends(get_db)):
-    user = (await db.execute(select(User).where(User.email == body.email.lower()))).scalar_one_or_none()
+async def login(body: LoginIn, request: Request, db: AsyncSession = Depends(get_db)):
+    email = body.email.lower()
+    await enforce(request, "login-ip", 20, 600)
+    await enforce(request, "login-email", 8, 900, subject=email)  # slows guessing spread over many addresses
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if user and user.password_hash is None:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "This account signs in with Google. Use \"Continue with Google\"."
         )
+    if not user:
+        verify_password(body.password, _DUMMY_HASH)  # same work as a real check, so timing doesn't reveal which emails exist
     if not user or not user.is_active or not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
     return TokenOut(access_token=create_access_token(user.id, user.token_version), user=UserOut.of(user))
@@ -67,11 +75,13 @@ def _check_password_rules(pw: str, user: User) -> None:
 
 
 @router.post("/password/forgot", status_code=202)
-async def forgot_password(body: ForgotPasswordIn, db: AsyncSession = Depends(get_db)):
+async def forgot_password(body: ForgotPasswordIn, request: Request, db: AsyncSession = Depends(get_db)):
     """Emails a one-time reset link. The answer is the same whether or not the address has an
     account, so this can't be used to find out who is registered."""
     import time
     email = body.email.lower()
+    await enforce(request, "forgot-ip", 10, 3600)
+    await enforce(request, "forgot-email", 3, 3600, subject=email)
     done = {"message": "If an account uses that email, we've sent a link to reset the password."}
     now = time.monotonic()
     if now - _last_reset_mail.get(email, -1e9) < RESET_COOLDOWN_S:
@@ -99,14 +109,16 @@ async def _user_for_reset(token: str, db: AsyncSession) -> User:
 
 
 @router.get("/password/reset", response_model=ResetCheckOut)
-async def check_reset_link(token: str = Query(max_length=2000), db: AsyncSession = Depends(get_db)):
+async def check_reset_link(request: Request, token: str = Query(max_length=2000), db: AsyncSession = Depends(get_db)):
+    await enforce(request, "reset-ip", 30, 3600)
     user = await _user_for_reset(token, db)
     return ResetCheckOut(email=_mask(user.email))
 
 
 @router.post("/password/reset", response_model=TokenOut)
-async def reset_password(body: ResetPasswordIn, db: AsyncSession = Depends(get_db)):
+async def reset_password(body: ResetPasswordIn, request: Request, db: AsyncSession = Depends(get_db)):
     """Sets the new password, signs out every session and signs this browser in."""
+    await enforce(request, "reset-ip", 30, 3600)
     user = await _user_for_reset(body.token, db)
     _check_password_rules(body.new_password, user)
     user.password_hash = hash_password(body.new_password)
