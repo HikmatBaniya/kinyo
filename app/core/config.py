@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     # Fernet key used to encrypt tenant-owned payment secrets at rest.
     payment_secrets_key: str = ""
     access_token_minutes: int = 60
+    rate_limit_enabled: bool = True
 
     platform_root_domain: str = "localhost"
     platform_app_host: str = "app.localhost"

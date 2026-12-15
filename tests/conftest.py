@@ -15,6 +15,7 @@ DOMAIN = "@kinyo-test.dev"
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def cleanup():
     get_settings().auto_approve_stores = False  # most tests exercise the approval flow
+    get_settings().rate_limit_enabled = False  # tests/test_ratelimit.py turns it on for itself
     yield
     async with SessionLocal() as db:
         await db.execute(text("select set_config('app.bypass_rls','on',true)"))
