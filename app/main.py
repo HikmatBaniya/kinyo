@@ -1,4 +1,5 @@
 import mimetypes
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -49,7 +50,11 @@ async def security_headers(request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origin_list,
-    allow_origin_regex=r"https?://([a-z0-9-]+\.)*localhost(:\d+)?",
+    # Storefronts live on tenant subdomains, so explicitly listing origins cannot
+    # scale. Restrict the wildcard to the configured platform domain (plus local dev).
+    allow_origin_regex=(
+        rf"https?://(?:[a-z0-9-]+\.)*(?:localhost|{re.escape(get_settings().platform_root_domain)})(?::\d+)?"
+    ),
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],  # lets the dashboard name downloaded exports
