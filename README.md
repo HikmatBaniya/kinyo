@@ -3,7 +3,7 @@
 FastAPI + SQLAlchemy 2 (async) + PostgreSQL. Multi-tenant shared-schema; see `docs/`.
 
 ```
-python -m venv .venv && .venv\Scripts\activate
+python -m venv .venv && .venv\Scripts\activate or .\.venv\Scripts\Activate.ps1  
 pip install -r requirements.txt
 copy .env.example .env       # fill DATABASE_URL, JWT_SECRET
 alembic upgrade head
