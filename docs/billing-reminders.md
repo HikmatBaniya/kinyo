@@ -16,4 +16,4 @@ Tenants renew Kinyo plans manually. The dashboard shows the end date and display
 
 The endpoint sends each reminder only once for a given subscription end date. If the email service reports a failure, the reminder remains eligible on the next daily run. Each successful renewal sets a new end date, which starts a new reminder sequence. It also runs configured Discord daily and weekly store reports; see [discord-integration.md](discord-integration.md).
 
-The repository does not configure a hosting scheduler. Until one is configured, the dashboard warning works, but reminder emails will not run automatically.
+On Vercel, `vercel.json` schedules this endpoint daily at 03:15 UTC (09:00 Nepal time). Vercel sends `Authorization: Bearer <CRON_SECRET>` itself once `CRON_SECRET` is set in the project's environment variables. On another host, configure its scheduler to make the same call.
