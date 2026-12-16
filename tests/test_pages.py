@@ -57,10 +57,54 @@ async def test_bad_documents_are_refused(client, seller_a, seller_b):
 
 async def test_site_editor_is_premium(client):
     s = await make_seller(client, plan="free")
+    put = {"doc": {"sections": [{"id": "p", "type": "products"}]}, "base_version": 0}
+    for method, url, body in [
+        ("GET", "/v1/store/pages/home", None), ("GET", "/v1/store/pages", None), ("PUT", "/v1/store/pages/home", put),
+        ("POST", "/v1/store/pages/home/publish", {"base_version": 0}), ("GET", "/v1/store/pages/history", None),
+        ("GET", "/v1/store/pages/export", None), ("POST", "/v1/store/pages/preview-token", None),
+        ("GET", "/v1/store/saved-sections", None), ("DELETE", "/v1/store/pages/p:about", None),
+    ]:
+        r = await client.request(method, url, json=body, headers=s.h)
+        assert r.status_code == 402, (url, r.status_code)
+        assert r.json()["detail"]["code"] == "upgrade_required" and r.json()["detail"]["feature"] == "site_editor"
+
+
+async def test_pro_plan_has_no_site_editor(client):
+    s = await make_seller(client, plan="pro")
     r = await client.get("/v1/store/pages/home", headers=s.h)
-    assert r.status_code == 200 and r.json()["can_edit"] is False
-    r = await client.put("/v1/store/pages/home", json={"doc": {"sections": [{"id": "p", "type": "products"}]}, "base_version": 0}, headers=s.h)
     assert r.status_code == 402 and r.json()["detail"]["feature"] == "site_editor"
+
+
+async def test_downgrade_hides_the_custom_site_until_upgrade(client, seller_a, admin_token):
+    await activate(client, admin_token, seller_a)
+    h, pub = seller_a.h, {"X-Store-Slug": seller_a.store["slug"]}
+    adm = {"Authorization": f"Bearer {admin_token}"}
+    home = {"sections": [{"id": "p", "type": "products"}, {"id": "b", "type": "banner"}]}
+    layout = (await client.get("/v1/store/pages/layout", headers=h)).json()
+    layout_doc = {**layout["draft"], "styles": {"primary": "#123456"}}
+    about = {"title": "About", "sections": [{"id": "t", "type": "rich_text"}]}
+    for kind, doc in [("home", home), ("layout", layout_doc), ("p:about", about)]:
+        cur = (await client.get(f"/v1/store/pages/{kind}", headers=h)).json() if kind != "p:about" else {"version": 0}
+        v = (await client.put(f"/v1/store/pages/{kind}", json={"doc": doc, "base_version": cur["version"]}, headers=h)).json()["version"]
+        assert (await client.post(f"/v1/store/pages/{kind}/publish", json={"base_version": v}, headers=h)).status_code == 200, kind
+    styled = (await client.get("/v1/public/store", headers=pub)).json()["theme"]
+    assert (await client.get("/v1/public/pages/home", headers=pub)).json()["sections"][0]["type"] == "products"
+
+    plans_list = (await client.get("/v1/admin/plans", headers=adm)).json()["plans"]
+    pro = next(p["id"] for p in plans_list if p["code"] == "pro")
+    business = next(p["id"] for p in plans_list if p["code"] == "business")
+    assert (await client.put(f"/v1/admin/stores/{seller_a.store['id']}/plan", json={"plan_id": pro}, headers=adm)).status_code == 200
+    # customers get the template's defaults; added pages disappear; the editor is closed
+    assert [x["type"] for x in (await client.get("/v1/public/pages/home", headers=pub)).json()["sections"]] == ["banner", "products"]
+    assert (await client.get("/v1/public/pages/p:about", headers=pub)).status_code == 404
+    assert (await client.get("/v1/public/store", headers=pub)).json()["theme"] != styled
+    assert (await client.get("/v1/store/pages/home", headers=h)).status_code == 402
+
+    # upgrading again brings everything back untouched
+    assert (await client.put(f"/v1/admin/stores/{seller_a.store['id']}/plan", json={"plan_id": business}, headers=adm)).status_code == 200
+    assert (await client.get("/v1/public/pages/home", headers=pub)).json()["sections"][0]["type"] == "products"
+    assert (await client.get("/v1/public/pages/p:about", headers=pub)).status_code == 200
+    assert (await client.get("/v1/public/store", headers=pub)).json()["theme"] == styled
 
 
 async def test_preview_token_shows_the_draft_only_for_its_store(client, seller_a, seller_b, admin_token):
