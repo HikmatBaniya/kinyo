@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.postgresql import distinct_on
 
 from app.models import Order, OrderStatus, PageView, Product, ProductStatus, StoreStatus, Tenant, User
 from app.services.analytics import REAL, _bucket, _delta, _utc, today
@@ -87,7 +88,7 @@ async def store_table(db: AsyncSession) -> list[dict]:
     owner = (
         select(Membership.tenant_id.label("t"), User.full_name.label("name"), User.email.label("email"))
         .join(User, User.id == Membership.user_id).where(Membership.role == Role.owner)
-        .distinct(Membership.tenant_id).order_by(Membership.tenant_id, Membership.created_at).subquery()
+        .ext(distinct_on(Membership.tenant_id)).order_by(Membership.tenant_id, Membership.created_at).subquery()
     )
     from app.models import Plan
     from app.services.plans import default_plan

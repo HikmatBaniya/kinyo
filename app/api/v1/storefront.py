@@ -40,7 +40,7 @@ async def store(
     """The store with its site styles applied (the editor's draft styles with a valid preview token for this store)."""
     editor = await pages_svc.editor_on(db, t)
     draft = editor and bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
-    cache_key = "store:" + request.url.path
+    cache_key = ("store:" if editor else "store-plain:") + request.url.path  # an expired plan switches at once
     cached = await redis_cache.get_json(t.id, "site", cache_key) if not draft else None
     if cached and cached.hit:
         return cached.value
