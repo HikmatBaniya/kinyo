@@ -34,6 +34,13 @@ def default_doc(kind: str) -> PageDoc:
     return PageDoc.model_validate({"sections": sections})
 
 
+async def editor_on(db: AsyncSession, tenant) -> bool:
+    """Whether the store's plan includes the site editor. Without it, customers see the defaults
+    (published pages stay stored and come back on an upgrade)."""
+    from app.services import plans  # plans imports the API deps; keep this module importable on its own
+    return (await plans.effective(db, tenant)).has("site_editor")
+
+
 async def get_row(db: AsyncSession, tenant_id: UUID, kind: str) -> StorePage | None:
     return (await db.execute(select(StorePage).where(StorePage.tenant_id == tenant_id, StorePage.kind == kind))).scalar_one_or_none()
 

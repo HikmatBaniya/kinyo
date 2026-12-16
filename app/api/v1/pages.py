@@ -1,6 +1,7 @@
 from uuid import UUID
-"""Site editor pages. Reading is open to the store's team; saving and publishing need the
-site_editor feature and the owner or manager role."""
+"""Site editor pages. The whole editor (reading included) belongs to plans with the site_editor
+feature; saving and publishing also need the owner or manager role. Stores without the feature get
+402 upgrade_required everywhere here, and customers see the template's default pages."""
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from app.services import redis_cache
 router = APIRouter(tags=["pages"])
 KIND = Path(pattern=KIND_PATTERN)
 MANAGE = (Role.owner, Role.manager)
+EDITOR = [Depends(plans.require_feature("site_editor"))]
 
 
 async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
@@ -32,38 +34,38 @@ async def _out(db: AsyncSession, ctx: StoreContext, kind: str) -> PageOut:
     )
 
 
-@router.get("/store/pages")
+@router.get("/store/pages", dependencies=EDITOR)
 async def list_pages(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """The pages the seller added. (Home, product, category and the layout always exist.)"""
     return await svc.custom_pages(db, ctx.tenant.id)
 
 
-@router.get("/store/pages/export")
+@router.get("/store/pages/export", dependencies=EDITOR)
 async def export_pages(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """Every page draft and the saved sections as one file, to keep as a backup or use in another store."""
     return await svc.export_bundle(db, ctx.tenant.id, ctx.tenant.name)
 
 
-@router.post("/store/pages/import")
+@router.post("/store/pages/import", dependencies=EDITOR)
 async def import_pages(body: PagesImportIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     """Loads an exported file into the drafts (nothing goes live). `dry_run` only reports what would happen."""
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     return await svc.import_bundle(db, ctx.tenant.id, ctx.user.id, body.bundle, body.kinds, body.dry_run)
 
 
-@router.get("/store/saved-sections", response_model=list[SavedSectionOut])
+@router.get("/store/saved-sections", response_model=list[SavedSectionOut], dependencies=EDITOR)
 async def saved_sections(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     return await svc.list_saved(db, ctx.tenant.id)
 
 
-@router.post("/store/saved-sections", response_model=SavedSectionOut, status_code=201)
+@router.post("/store/saved-sections", response_model=SavedSectionOut, status_code=201, dependencies=EDITOR)
 async def save_section(body: SavedSectionIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     media.check_own_media(ctx.tenant.id, svc.media_urls(PageDoc(sections=[body.section])))
     return svc.saved_out(await svc.add_saved(db, ctx.tenant.id, body.name, body.section))
 
 
-@router.patch("/store/saved-sections/{saved_id}", response_model=SavedSectionOut)
+@router.patch("/store/saved-sections/{saved_id}", response_model=SavedSectionOut, dependencies=EDITOR)
 async def rename_saved(saved_id: UUID, body: SavedSectionRename, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     row = await svc.get_saved(db, ctx.tenant.id, saved_id)
@@ -73,30 +75,30 @@ async def rename_saved(saved_id: UUID, body: SavedSectionRename, ctx: StoreConte
     return svc.saved_out(row)
 
 
-@router.delete("/store/saved-sections/{saved_id}", status_code=204)
+@router.delete("/store/saved-sections/{saved_id}", status_code=204, dependencies=EDITOR)
 async def delete_saved(saved_id: UUID, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await db.delete(await svc.get_saved(db, ctx.tenant.id, saved_id))
 
 
-@router.get("/store/pages/history")
+@router.get("/store/pages/history", dependencies=EDITOR)
 async def page_history(ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """Every published version (both pages), newest first."""
     return await svc.history(db, ctx.tenant.id)
 
 
-@router.get("/store/pages/history/{revision_id}")
+@router.get("/store/pages/history/{revision_id}", dependencies=EDITOR)
 async def page_restore_point(revision_id: UUID, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     """Both pages as they were right after that publish. The editor loads them into the draft (nothing goes live)."""
     return await svc.restore_point(db, ctx.tenant.id, revision_id)
 
 
-@router.get("/store/pages/{kind}", response_model=PageOut)
+@router.get("/store/pages/{kind}", response_model=PageOut, dependencies=EDITOR)
 async def get_page(kind: str = KIND, ctx: StoreContext = Depends(store_context), db: AsyncSession = Depends(get_db)):
     return await _out(db, ctx, kind)
 
 
-@router.put("/store/pages/{kind}", response_model=PageOut)
+@router.put("/store/pages/{kind}", response_model=PageOut, dependencies=EDITOR)
 async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     media.check_own_media(ctx.tenant.id, svc.media_urls(body.doc))
@@ -104,7 +106,7 @@ async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depe
     return await _out(db, ctx, kind)
 
 
-@router.post("/store/pages/{kind}/publish", response_model=PageOut)
+@router.post("/store/pages/{kind}/publish", response_model=PageOut, dependencies=EDITOR)
 async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.publish(db, ctx.tenant.id, ctx.user.id, kind, body.base_version)
@@ -112,14 +114,14 @@ async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext 
     return await _out(db, ctx, kind)
 
 
-@router.delete("/store/pages/{kind}", status_code=204)
+@router.delete("/store/pages/{kind}", status_code=204, dependencies=EDITOR)
 async def delete_page(kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.delete_custom(db, ctx.tenant.id, kind)
     redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
 
 
-@router.post("/store/pages/preview-token")
+@router.post("/store/pages/preview-token", dependencies=EDITOR)
 async def preview_token(ctx: StoreContext = Depends(store_context)):
     """A short-lived link token so the editor's preview frame shows unpublished changes."""
     return {"token": create_preview_token(ctx.tenant.id), "expires_in": PREVIEW_MINUTES * 60}
@@ -132,6 +134,11 @@ async def storefront_page(
 ):
     """The published page for customers, or the theme-based default. With a valid preview token
     for this same store, the unpublished draft instead (the editor's preview)."""
+    if not await svc.editor_on(db, t):
+        # the plan has no site editor: the template's defaults, and added pages are gone (kept for an upgrade)
+        if CUSTOM_KIND.match(kind):
+            raise HTTPException(404, "Page not found")
+        return svc.default_doc(kind)
     draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
     cache_key = "page:" + kind
     cached = await redis_cache.get_json(t.id, "site", cache_key) if not draft else None

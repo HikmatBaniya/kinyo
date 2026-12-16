@@ -509,6 +509,7 @@ async def admin_set_store_plan(store_id: UUID, body: StorePlanIn, me: User = Dep
     _check_keys(None, body.feature_overrides)
     t.plan_id, t.plan_expires_at, t.feature_overrides = body.plan_id, body.expires_at, body.feature_overrides
     await db.flush()
+    redis_cache.defer_invalidation(db, t.id, "site")  # the site editor may have come or gone
     name = (await plans.effective(db, t)).plan.name
     await platform.log(db, me, "store.plan", "store", t.id, t.name, plan=name,
                        expires_at=body.expires_at.isoformat() if body.expires_at else None, overrides=body.feature_overrides)

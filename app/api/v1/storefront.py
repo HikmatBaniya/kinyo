@@ -38,12 +38,16 @@ async def store(
     request: Request, t: Tenant = Depends(storefront_tenant), db: AsyncSession = Depends(get_db), x_page_draft: str | None = Header(None),
 ):
     """The store with its site styles applied (the editor's draft styles with a valid preview token for this store)."""
-    draft = bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
+    editor = await pages_svc.editor_on(db, t)
+    draft = editor and bool(x_page_draft) and read_preview_token(x_page_draft) == t.id
     cache_key = "store:" + request.url.path
     cached = await redis_cache.get_json(t.id, "site", cache_key) if not draft else None
     if cached and cached.hit:
         return cached.value
-    doc = await (pages_svc.draft_doc if draft else pages_svc.published_doc)(db, t.id, "layout")
+    if not editor:  # no site editor on this plan: the brand settings alone, no site styles
+        doc = pages_svc.default_doc("layout")
+    else:
+        doc = await (pages_svc.draft_doc if draft else pages_svc.published_doc)(db, t.id, "layout")
     out = PublicStore.model_validate(t)
     out.theme = pages_svc.styled_theme(out.theme or {}, doc)
     if not draft and cached:

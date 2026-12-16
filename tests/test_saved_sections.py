@@ -39,7 +39,7 @@ async def test_library_refuses_structural_sections_and_foreign_photos(client, se
 
 async def test_library_needs_the_site_editor_feature(client):
     s = await make_seller(client, plan="free")
-    assert (await client.get("/v1/store/saved-sections", headers=s.h)).status_code == 200  # reading is open
+    assert (await client.get("/v1/store/saved-sections", headers=s.h)).status_code == 402  # the whole editor is premium
     r = await client.post("/v1/store/saved-sections", json={"name": "x", "section": TEXT}, headers=s.h)
     assert r.status_code == 402 and r.json()["detail"]["feature"] == "site_editor"
 

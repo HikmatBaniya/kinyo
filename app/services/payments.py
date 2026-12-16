@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import Plan, PlatformSettings, SubscriptionPayment, SubscriptionPaymentStatus, Tenant
-from app.services import platform
+from app.services import platform, redis_cache
 from app.core.tenancy import bypass_rls
 
 log = logging.getLogger("kinyo.payments")
@@ -318,6 +318,7 @@ async def verify(db: AsyncSession, provider: str, reference: str | None, encoded
         tenant.plan_id = payment.plan_id
         tenant.plan_expires_at = end_at
         await db.flush()
+        redis_cache.defer_invalidation(db, tenant.id, "site")  # the new plan may switch the site editor on
     return payment
 
 

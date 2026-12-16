@@ -16,6 +16,7 @@ DOMAIN = "@kinyo-test.dev"
 async def cleanup():
     get_settings().auto_approve_stores = False  # most tests exercise the approval flow
     get_settings().rate_limit_enabled = False  # tests/test_ratelimit.py turns it on for itself
+    get_settings().routing_mode = "path"  # tests address stores by X-Store-Slug, whatever .env says
     yield
     async with SessionLocal() as db:
         await db.execute(text("select set_config('app.bypass_rls','on',true)"))
