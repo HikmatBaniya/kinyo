@@ -1,6 +1,6 @@
 {
   "regions": ["bom1"],
   "crons": [
-    { "path": "/v1/internal/billing-reminders", "schedule": "15 3 * * *" }
+    { "path": "/v1/internal/billing-reminders", "schedule": "15 2 * * *" }
   ]
 }

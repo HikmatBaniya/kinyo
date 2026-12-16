@@ -16,7 +16,7 @@ Webhook URLs are accepted only for HTTPS Discord webhook endpoints and encrypted
 
 ## Scheduled reports
 
-Enable daily reports, weekly reports, or both in the Reports section. The protected `/v1/internal/billing-reminders` endpoint now handles these reports along with subscription reminders. Run it daily around 09:00 Nepal time:
+Enable daily reports, weekly reports, or both in the Reports section. The protected `/v1/internal/billing-reminders` endpoint now handles these reports along with subscription reminders. Run it daily around 08:00 Nepal time:
 
 - Daily reports cover the previous Nepal calendar day.
 - Weekly reports cover Monday through Sunday and are sent on Monday.
