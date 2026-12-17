@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     # Fernet key used to encrypt tenant-owned payment secrets at rest.
     payment_secrets_key: str = ""
-    access_token_minutes: int = 60
+    access_token_minutes: int = 1440  # 1 day
     rate_limit_enabled: bool = True
 
     platform_root_domain: str = "localhost"

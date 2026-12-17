@@ -49,7 +49,6 @@ async def export_pages(ctx: StoreContext = Depends(store_context), db: AsyncSess
 @router.post("/store/pages/import", dependencies=EDITOR)
 async def import_pages(body: PagesImportIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
     """Loads an exported file into the drafts (nothing goes live). `dry_run` only reports what would happen."""
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     return await svc.import_bundle(db, ctx.tenant.id, ctx.user.id, body.bundle, body.kinds, body.dry_run)
 
 
@@ -60,14 +59,12 @@ async def saved_sections(ctx: StoreContext = Depends(store_context), db: AsyncSe
 
 @router.post("/store/saved-sections", response_model=SavedSectionOut, status_code=201, dependencies=EDITOR)
 async def save_section(body: SavedSectionIn, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     media.check_own_media(ctx.tenant.id, svc.media_urls(PageDoc(sections=[body.section])))
     return svc.saved_out(await svc.add_saved(db, ctx.tenant.id, body.name, body.section))
 
 
 @router.patch("/store/saved-sections/{saved_id}", response_model=SavedSectionOut, dependencies=EDITOR)
 async def rename_saved(saved_id: UUID, body: SavedSectionRename, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     row = await svc.get_saved(db, ctx.tenant.id, saved_id)
     row.name = body.name.strip()
     await db.flush()
@@ -77,7 +74,6 @@ async def rename_saved(saved_id: UUID, body: SavedSectionRename, ctx: StoreConte
 
 @router.delete("/store/saved-sections/{saved_id}", status_code=204, dependencies=EDITOR)
 async def delete_saved(saved_id: UUID, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await db.delete(await svc.get_saved(db, ctx.tenant.id, saved_id))
 
 
@@ -100,7 +96,6 @@ async def get_page(kind: str = KIND, ctx: StoreContext = Depends(store_context),
 
 @router.put("/store/pages/{kind}", response_model=PageOut, dependencies=EDITOR)
 async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     media.check_own_media(ctx.tenant.id, svc.media_urls(body.doc))
     await svc.save_draft(db, ctx.tenant.id, ctx.user.id, kind, body.doc, body.base_version)
     return await _out(db, ctx, kind)
@@ -108,7 +103,6 @@ async def save_page(body: PageSaveIn, kind: str = KIND, ctx: StoreContext = Depe
 
 @router.post("/store/pages/{kind}/publish", response_model=PageOut, dependencies=EDITOR)
 async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.publish(db, ctx.tenant.id, ctx.user.id, kind, body.base_version)
     redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
     return await _out(db, ctx, kind)
@@ -116,7 +110,6 @@ async def publish_page(body: PagePublishIn, kind: str = KIND, ctx: StoreContext 
 
 @router.delete("/store/pages/{kind}", status_code=204, dependencies=EDITOR)
 async def delete_page(kind: str = KIND, ctx: StoreContext = Depends(require_roles(*MANAGE)), db: AsyncSession = Depends(get_db)):
-    await plans.ensure_feature(db, ctx.tenant, "site_editor")
     await svc.delete_custom(db, ctx.tenant.id, kind)
     redis_cache.defer_invalidation(db, ctx.tenant.id, "site")
 
