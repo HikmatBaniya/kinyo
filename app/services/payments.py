@@ -88,10 +88,13 @@ def _esewa_signature(secret: str, message: str) -> str:
 async def public_options(db: AsyncSession) -> dict:
     s = await platform.settings(db)
     cfg = get_settings()
+    esewa_configured = s.payments_enabled and s.esewa_enabled and bool(cfg.esewa_product_code and cfg.esewa_secret_key)
+    # "unreachable" lets the UI say eSewa's own server is down, not that it is switched off.
+    esewa_status = ("ok" if await _esewa_reachable() else "unreachable") if esewa_configured else "disabled"
     return {"payments_enabled": s.payments_enabled,
             "providers": {"khalti": s.payments_enabled and s.khalti_enabled and bool(cfg.khalti_secret_key),
-                          "esewa": s.payments_enabled and s.esewa_enabled and bool(cfg.esewa_product_code and cfg.esewa_secret_key)
-                                   and await _esewa_reachable()}}
+                          "esewa": esewa_status == "ok"},
+            "esewa_status": esewa_status}
 
 
 async def start(db: AsyncSession, tenant: Tenant, user, plan_id, provider: str) -> SubscriptionPayment:
